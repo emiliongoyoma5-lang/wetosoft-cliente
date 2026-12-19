@@ -7663,6 +7663,9 @@ function carregarUtilizadores(){
   let lista = [];
   try { lista = window.WetoSoftState ? (window.WetoSoftState.get(UT_KEY,[]) || []) : JSON.parse(localStorage.getItem(UT_KEY) || '[]'); } catch(e){}
   if(!Array.isArray(lista)) lista=[];
+  // Antes de WetoSoftState.init() terminar a cache está vazia: criar/gravar aqui o placeholder apagava os utilizadores
+  // reais do IndexedDB em cada carregamento (a chamada de topo "carregarUtilizadores();" corre antes do estado estar pronto).
+  if(window.WetoSoftState && !window.WetoSoftState._ready) return lista;
   if(!lista.length){
     lista = [{ id:'admin-padrao', nome:'Administrador', email:'admin@wetosoft.ao', role:'admin', activo:true, padrao:true, criadoEm:new Date().toISOString(), tenantId:(window.WetoSoftCore?.Tenant?.get?.()?.id || 'default-tenant') }];
     guardarUtilizadores(lista);
