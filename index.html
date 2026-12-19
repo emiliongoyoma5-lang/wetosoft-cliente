@@ -10651,7 +10651,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
   function showLicense(msg){
     const gate=document.getElementById('ws-license-gate'), login=document.getElementById('screen-login'), app=document.getElementById('app');
     if(login)login.style.display='none'; if(app)app.classList.remove('visible'); if(gate)gate.style.display='flex';
-    const e=document.getElementById('ws-license-err'); if(e)e.textContent=msg||'';
+    const e=document.getElementById('ws-license-err'); if(e){e.style.color='';e.textContent=msg||'';}
   }
   async function showLogin(){
     try {
@@ -10708,9 +10708,15 @@ window.WetoSoftLicenseConfig = Object.freeze({
       LICENSE_PRIVATE_JWK_INVALID:'O serviço de licenciamento apresenta uma configuração inválida. Contacte o suporte.',
       LICENSE_EXPIRED:'A licença expirou. Contacte o suporte WetoSoft.',
       INTERNAL_ERROR:'Ocorreu um erro interno no serviço de licenciamento. Tente novamente mais tarde.',
-      NOT_FOUND:'O endpoint de ativação não foi encontrado. Verifique a publicação do servidor.'
+      NOT_FOUND:'O endpoint de ativação não foi encontrado. Verifique a publicação do servidor.',
+      TENANT_CLOSED:'A conta desta empresa foi encerrada. Contacte o suporte WetoSoft.',
+      TENANT_SUSPENDED:'A conta desta empresa está suspensa. Contacte o suporte WetoSoft.',
+      LICENSE_REVOKED:'Esta licença foi revogada. Contacte o suporte WetoSoft.',
+      LICENSE_SUSPENDED:'Esta licença está suspensa. Contacte o suporte WetoSoft.',
+      LICENSE_NOT_STARTED:'Esta licença ainda não está em vigor. Tente na data de início contratada.',
+      ACTIVATION_CODE_REVOKED:'Este código foi cancelado. Peça um novo código ao suporte WetoSoft.'
     };
-    return messages[code] || 'Não foi possível ativar a licença ('+String(code||'erro desconhecido')+').';
+    return messages[code] || 'Não foi possível ativar a licença. Confirme o código e a ligação à internet e tente novamente; se persistir, contacte o suporte WetoSoft.';
   }
   document.getElementById('ws-license-btn')?.addEventListener('click',async()=>{
     const btn=document.getElementById('ws-license-btn'), input=document.getElementById('ws-license-key'), err=document.getElementById('ws-license-err');
