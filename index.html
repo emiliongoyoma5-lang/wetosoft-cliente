@@ -10572,6 +10572,9 @@ window.WetoSoftLicenseConfig = Object.freeze({
     // Remove only the known demo/default credentials; never overwrite a real administrator.
     const before=list.length;
     list=list.filter(u=>!(u && (u.user==='admin' || u.username==='admin') && u.pass===['admin','123'].join('')));
+    // Placeholder legado criado por carregarUtilizadores(): sem username e sem credenciais, ninguém consegue entrar com ele
+    // e, se ficar na lista, o return abaixo impede a criação do admin seguro (login impossível).
+    list=list.filter(u=>!(u && u.id==='admin-padrao' && !u.username && !u.user && !u.pass && !(u.passHash && u.passHash.hash)));
     if(list.length!==before && window.WetoSoftState) await window.WetoSoftState.set(UT_KEY_LOCAL,list);
     if(list.length) return;
     const password=await secureRandomPassword();
