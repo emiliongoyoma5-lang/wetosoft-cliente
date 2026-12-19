@@ -674,7 +674,6 @@ tr:hover td{background:var(--bg3)}
               cursor.continue();
             };
           }
-        };
 
         // Migration 7 -> 8: normalize product stock movements into a dedicated store.
         if (db.objectStoreNames.contains('products') && db.objectStoreNames.contains('stock_movements')) {
@@ -697,6 +696,7 @@ tr:hover td{background:var(--bg3)}
           const settings = db.createObjectStore('app_settings', { keyPath: 'key' });
           settings.createIndex('updatedAt', 'updatedAt', { unique: false });
         }
+        }; // fim de onupgradeneeded: as migrações 7->8 e 5->6 têm de ficar DENTRO do handler (usam db e defaultTenant)
 
         request.onsuccess = () => {
           this.db = request.result;
