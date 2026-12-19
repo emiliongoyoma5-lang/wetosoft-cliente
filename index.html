@@ -4307,25 +4307,25 @@ const SyncQueue = {
           }
         }
         this._ready=true;
-      } catch(e){ Logger.warn('Fila AGT: inicialização adiada:',e); }
+      } catch(e){ console.warn("[WetoSoft]", 'Fila AGT: inicialização adiada:',e); }
     })();
     return this._readyPromise;
   },
   load(){ return this._queue.slice(); },
   save(q){
     this._queue = Array.isArray(q) ? q.slice() : [];
-    window.WetoSoftDB.replaceAll('sync_queue', this._queue).catch(e=>Logger.error('Erro sync queue:',e));
+    window.WetoSoftDB.replaceAll('sync_queue', this._queue).catch(e=>console.error("[WetoSoft]", 'Erro sync queue:',e));
     actualizarIndicadorOffline();
   },
   add(tipo,payload){
     const item={id:`sync-${crypto.randomUUID()}`,tipo,payload,tentativas:0,criadoEm:new Date().toISOString(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),tenantId:localStorage.getItem('ws-tenant-id')||'default-tenant',status:'pending'};
     this._queue.push(item);
-    window.WetoSoftDB.put('sync_queue',item).catch(e=>Logger.error('Erro ao persistir fila:',e));
+    window.WetoSoftDB.put('sync_queue',item).catch(e=>console.error("[WetoSoft]", 'Erro ao persistir fila:',e));
     actualizarIndicadorOffline();
   },
   remove(id){
     this._queue=this._queue.filter(x=>x.id!==id);
-    window.WetoSoftDB.delete('sync_queue',id).catch(e=>Logger.error('Erro ao remover fila:',e));
+    window.WetoSoftDB.delete('sync_queue',id).catch(e=>console.error("[WetoSoft]", 'Erro ao remover fila:',e));
     actualizarIndicadorOffline();
   },
   count(){ return this._queue.length; },
@@ -4562,22 +4562,22 @@ async function gerarChavesRSA() {
   );
   const pubBuffer=await crypto.subtle.exportKey('spki',keyPair.publicKey);
   const pubB64=btoa(String.fromCharCode(...new Uint8Array(pubBuffer)));
-  await Database.put(AGT_CRYPTO_STORE,{id:AGT_KEYS_KEY,privateKey:keyPair.privateKey,publica:pubB64,geradaEm:new Date().toISOString(),updatedAt:new Date().toISOString(),extractablePrivateKey:false});
+  await window.WetoSoftDB.put(AGT_CRYPTO_STORE,{id:AGT_KEYS_KEY,privateKey:keyPair.privateKey,publica:pubB64,geradaEm:new Date().toISOString(),updatedAt:new Date().toISOString(),extractablePrivateKey:false});
   return {publica:pubB64,geradaEm:new Date().toISOString()};
 }
 async function carregarChavePrivada(){
-  try{ const row=await Database.get(AGT_CRYPTO_STORE,AGT_KEYS_KEY); return row?.privateKey||null; }
+  try{ const row=await window.WetoSoftDB.get(AGT_CRYPTO_STORE,AGT_KEYS_KEY); return row?.privateKey||null; }
   catch(e){ console.warn('carregarChavePrivada:',e); return null; }
 }
 async function garantirChavesRSA(){
-  const row=await Database.get(AGT_CRYPTO_STORE,AGT_KEYS_KEY);
+  const row=await window.WetoSoftDB.get(AGT_CRYPTO_STORE,AGT_KEYS_KEY);
   if(row?.privateKey) return row;
   // Never import/use the old exportable private key from localStorage.
-  try{ await Database.delete('app_settings', 'ws-agt-keys'); }catch(_){}
+  try{ await window.WetoSoftDB.delete('app_settings', 'ws-agt-keys'); }catch(_){}
   try{ localStorage.removeItem('ws-agt-keys'); }catch(_){}
   return await gerarChavesRSA();
 }
-function obterChavesPublicasAGT(){ return Database.get(AGT_CRYPTO_STORE,AGT_KEYS_KEY); }
+function obterChavesPublicasAGT(){ return window.WetoSoftDB.get(AGT_CRYPTO_STORE,AGT_KEYS_KEY); }
 
 /* ── Construir payload fiscal conforme Anexo I Decreto 71/25 ── */
 function construirPayloadFiscal(venda) {
@@ -10981,15 +10981,15 @@ window.WetoSoftLicenseConfig = Object.freeze({
   const cashKey = t => `cash:${String(t || 'default-tenant')}`;
 
   const FinalDB = {
-    async tx(stores, mode, fn) { return Database.transaction(stores, mode, fn); },
-    async get(store, key) { return Database.get(store, key); },
-    async all(store) { return Database.getAll(store); }
+    async tx(stores, mode, fn) { return window.WetoSoftDB.transaction(stores, mode, fn); },
+    async get(store, key) { return window.WetoSoftDB.get(store, key); },
+    async all(store) { return window.WetoSoftDB.getAll(store); }
   };
 
   const CashService = Object.freeze({
     async open({opening=0, userId=''}={}) {
       const t=tenant(), ts=now(), id=rid('cash');
-      return Database.transaction(['cash','audit_log','app_snapshots'],'readwrite',tx=>new Promise((resolve,reject)=>{
+      return window.WetoSoftDB.transaction(['cash','audit_log','app_snapshots'],'readwrite',tx=>new Promise((resolve,reject)=>{
         const c=tx.objectStore('cash'), a=tx.objectStore('audit_log');
         const req=c.get(cashKey(t));
         req.onerror=()=>reject(req.error);
@@ -11003,7 +11003,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
     },
     async movement({type='ENTRADA',method='dinheiro',value,reference='',description='',entityId=null}) {
       const t=tenant(), amount=num(value); if(!(amount>0)) throw new AppError('Valor de caixa inválido.','CASH_VALUE_INVALID');
-      return Database.transaction(['cash','audit_log','app_snapshots'],'readwrite',tx=>new Promise((resolve,reject)=>{
+      return window.WetoSoftDB.transaction(['cash','audit_log','app_snapshots'],'readwrite',tx=>new Promise((resolve,reject)=>{
         const c=tx.objectStore('cash'), a=tx.objectStore('audit_log'), req=c.get(cashKey(t)), ts=now();
         req.onsuccess=()=>{ const row=req.result; if(!row||row.tenantId!==t||row.estado!=='aberta'){reject(new AppError('Caixa fechada.','CASH_CLOSED'));return;}
           row.movimentos=Array.isArray(row.movimentos)?row.movimentos:[];
@@ -11013,7 +11013,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
       }));
     },
     async close({counted, userId='',note=''}={}) {
-      const t=tenant(); return Database.transaction(['cash','audit_log','app_snapshots'],'readwrite',tx=>new Promise((resolve,reject)=>{
+      const t=tenant(); return window.WetoSoftDB.transaction(['cash','audit_log','app_snapshots'],'readwrite',tx=>new Promise((resolve,reject)=>{
         const c=tx.objectStore('cash'), a=tx.objectStore('audit_log'), req=c.get(cashKey(t)), ts=now();
         req.onsuccess=()=>{ const row=req.result; if(!row||row.tenantId!==t||row.estado!=='aberta'){reject(new AppError('Não existe caixa aberta.','CASH_NOT_OPEN'));return;}
           const expected=num(row.saldoInicial)+(row.movimentos||[]).reduce((s,m)=>s+(m.direcao==='saida'||m.tipo==='SAIDA'?-num(m.valor):num(m.valor)),0);
@@ -11037,13 +11037,13 @@ window.WetoSoftLicenseConfig = Object.freeze({
     async register(document) {
       const t=tenant(); if(!document||document.tenantId!==t) throw new AppError('Documento fiscal fora do tenant.','FISCAL_TENANT_MISMATCH');
       const row={...document,id:document.id||rid('fiscal'),tenantId:t,status:document.status||'DRAFT',createdAt:document.createdAt||now(),updatedAt:now()};
-      await Database.transaction(['fiscal_documents','audit_log'],'readwrite',tx=>{tx.objectStore('fiscal_documents').put(row);tx.objectStore('audit_log').put({id:rid('audit-fiscal'),tenantId:t,event:'FISCAL_DOCUMENT_REGISTERED',entity:'fiscal_document',entityId:row.id,createdAt:now(),payload:{status:row.status}});});
+      await window.WetoSoftDB.transaction(['fiscal_documents','audit_log'],'readwrite',tx=>{tx.objectStore('fiscal_documents').put(row);tx.objectStore('audit_log').put({id:rid('audit-fiscal'),tenantId:t,event:'FISCAL_DOCUMENT_REGISTERED',entity:'fiscal_document',entityId:row.id,createdAt:now(),payload:{status:row.status}});});
       return row;
     }
   });
 
   const LicenseService = Object.freeze({
-    async read() { const r=await Database.get('app_settings','license'); return r?.value||null; },
+    async read() { const r=await window.WetoSoftDB.get('app_settings','license'); return r?.value||null; },
     async isValid(at=new Date()) { const l=await this.read(); if(!l||!l.expiresAt) return false; const end=new Date(l.expiresAt); return Number.isFinite(end.getTime()) && at.getTime()<=end.getTime() && l.status!=='revoked'; },
     async assertValid() { if(!(await this.isValid())) throw new AppError('Licença inexistente, expirada ou revogada.','LICENSE_INVALID'); return true; }
   });
@@ -11075,7 +11075,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
   const SelfTest = Object.freeze({
     async run() {
       const results={indexedDB:typeof indexedDB!=='undefined',crypto:typeof crypto!=='undefined',tenant:!!tenant(),stores:{}};
-      for(const st of ['products','product_unique_keys','stock_movements','customers','suppliers','sales','purchases','sale_payments','purchase_payments','cash','fiscal_documents','audit_log','app_settings']) results.stores[st]=!!Database.db?.objectStoreNames.contains(st);
+      for(const st of ['products','product_unique_keys','stock_movements','customers','suppliers','sales','purchases','sale_payments','purchase_payments','cash','fiscal_documents','audit_log','app_settings']) results.stores[st]=!!window.WetoSoftDB.db?.objectStoreNames.contains(st);
       results.externalBackend=false; results.ok=results.indexedDB&&results.crypto&&Object.values(results.stores).every(Boolean); return results;
     }
   });
