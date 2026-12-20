@@ -577,6 +577,7 @@ tr:hover td{background:var(--bg3)}
       this.cause = cause;
     }
   }
+  window.AppError = window.WetoSoftAppError = AppError; // partilhado com os módulos de caixa/fiscal/backup (outro script)
 
   const Logger = Object.freeze({
     info(...args) { console.info("[WetoSoft]", ...args); },
@@ -1524,9 +1525,11 @@ tr:hover td{background:var(--bg3)}
         }
         return row;
       });
+      // `stores` não pode ser lido dentro do próprio inicializador (TDZ): calcular os produtos antes.
+      const productRows = normalize(data.produtos, "products");
       const stores = {
         users: normalize(data.utilizadores, "users"),
-        products: normalize(data.produtos, "products"),
+        products: productRows,
         customers: normalize(data.clientes, "customers"),
         suppliers: normalize(data.fornecedores, "suppliers"),
         sales: normalize(data.vendas, "sales"),
@@ -1552,7 +1555,7 @@ tr:hover td{background:var(--bg3)}
           ), "purchase_payments"
         ),
         stock_movements: normalize(
-          stores.products.flatMap(product =>
+          productRows.flatMap(product =>
             (Array.isArray(product.movimentos) ? product.movimentos : []).map(movement => ({
               ...movement, tenantId, productId:product.id
             }))
@@ -1910,6 +1913,9 @@ tr:hover td{background:var(--bg3)}
         this._cache[key] = value;
         try { await Database.put(store, { key, value, updatedAt: new Date().toISOString(), migratedFromLocalStorage: true }); } catch (_) {}
       }
+      // Publicar já o tenant activo (antes de Persistence.init e dos módulos que o lêem globalmente).
+      const tn = this._cache['ws-tenant-v1'];
+      if (tn && tn.id) { window.WetoSoftTenant = tn; try { localStorage.setItem('ws-tenant-id', tn.id); } catch (_) {} }
       this._ready = true;
     },
     get(key, fallback=null) { return Object.prototype.hasOwnProperty.call(this._cache,key) ? this._cache[key] : fallback; },
@@ -1928,8 +1934,8 @@ tr:hover td{background:var(--bg3)}
   const App = {
     async start() {
       try {
+        await WetoSoftState.init();   // primeiro: o tenant tem de estar resolvido antes de espelhar os dados
         await Persistence.init();
-        await WetoSoftState.init();
 
         try { await SyncQueue.init(); } catch (_) {}
         try {
@@ -4710,7 +4716,24 @@ async function doLogin(){
 
   btn.disabled = false; btn.textContent = 'Entrar';
 }
+/* PERFIS: admin vê tudo; gestor/operador não gerem utilizadores, definições nem AGT; vendedor só vende. */
+const ROLE_LABEL={admin:'Administrador',gestor:'Gestor',operador:'Operador',vendedor:'Vendedor'};
+const ADMIN_ONLY_SCREENS=['utilizadores','configuracoes','agt'];
+const SELLER_SCREENS=['dashboard','caixa','vendas','clientes','perfil'];
+function canAccessScreen(name){
+  const role=(currentUser&&currentUser.role)||'';
+  if(role==='admin')return true;
+  if(role==='vendedor')return SELLER_SCREENS.includes(name);
+  return !ADMIN_ONLY_SCREENS.includes(name);
+}
+function setupRole(){
+  const u=currentUser||{}; const nome=u.nome||u.user||'Utilizador';
+  const set=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v;};
+  set('unm',nome); set('url',ROLE_LABEL[u.role]||u.role||''); set('uav',(nome.trim()[0]||'U').toUpperCase());
+  document.querySelectorAll('.ni[data-nav]').forEach(n=>{n.style.display=canAccessScreen(n.dataset.nav)?'':'none';});
+}
 function navigate(name){
+  if(!canAccessScreen(name)){alert('Não tem permissão para aceder a este ecrã.');name='dashboard';}
   document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));
   document.querySelectorAll('.ni').forEach(n=>n.classList.remove('active'));
   const sc=document.getElementById('screen-'+name);if(sc)sc.classList.add('active');
@@ -5494,6 +5517,7 @@ function fornTab(tab) {
 
 /* ---------- RENDER LISTA ---------- */
 function renderForns() {
+  const tenantId = window.WetoSoftCore?.Tenant?.get?.()?.id || 'default-tenant';
   // KPIs
   const totalDivida  = DB.comprasForn.filter(c => !c.tenantId || c.tenantId === tenantId).reduce((a, c) => a + Math.max(0, c.total - (c.pago || 0)), 0);
   const vencidas     = DB.comprasForn.filter(c => {
@@ -5508,7 +5532,6 @@ function renderForns() {
 
   const tb = document.getElementById('forn-tb');
   if (!tb) return;
-  const tenantId = window.WetoSoftCore?.Tenant?.get?.()?.id || 'default-tenant';
   const sourceForns = DB.fornecedores.filter(f => !f.tenantId || f.tenantId === tenantId);
   const fornsActivos = sourceForns.filter(f => f.activo !== false);
   if (!fornsActivos.length) {
@@ -5528,7 +5551,7 @@ function renderForns() {
       <td style="font-family:var(--font-mono);font-weight:700;color:${divida > 0 ? '#E53935' : 'var(--text2)'}">${divida > 0 ? kz(divida) : '—'}</td>
       <td style="font-family:var(--font-mono)">${totalComp > 0 ? kz(totalComp) : '—'}</td>
       <td style="display:flex;gap:5px;flex-wrap:wrap">
-        <button class="btn-sm" style="background:rgba(139,92,246,.1);color:#7C3AED" onclick=\"abrirHistorialForn('\${f.id}')\" title="Historial">
+        <button class="btn-sm" style="background:rgba(139,92,246,.1);color:#7C3AED" onclick=\"abrirHistorialForn('${f.id}')\" title="Historial">
           <svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:currentColor"><path d="M13 3a9 9 0 1 0 0 18A9 9 0 0 0 13 3zm-1 5h2v5.414l3.293 3.293-1.414 1.414L12 15.586V8z"/></svg>
         </button>
         <button class="btn-sm" style="background:rgba(21,101,192,.1);color:var(--blue)" onclick="editForn('${f.id}')">
@@ -5568,8 +5591,8 @@ function renderCompras() {
       <td style="font-family:var(--font-mono);font-weight:700">${kz(c.total)}</td>
       <td><span class="pagar-badge ${cls}">${label}</span></td>
       <td style="display:flex;gap:5px">
-        ${div > 0 ? `<button class="btn-sm" style="background:rgba(46,125,50,.1);color:#2E7D32" onclick=\"abrirModalPagamento('\${c.id}')\">Pagar</button>` : ''}
-        <button class="btn-sm" style="background:rgba(229,57,53,.1);color:#E53935" onclick=\"delCompra('\${c.id}')\">${ICO_DEL}</button>
+        ${div > 0 ? `<button class="btn-sm" style="background:rgba(46,125,50,.1);color:#2E7D32" onclick=\"abrirModalPagamentoForn('${c.id}')\">Pagar</button>` : ''}
+        <button class="btn-sm" style="background:rgba(229,57,53,.1);color:#E53935" onclick=\"delCompra('${c.id}')\">${ICO_DEL}</button>
       </td>
     </tr>`;
   }).join('');
@@ -5612,7 +5635,7 @@ function renderContasPagar() {
       <td style="font-family:var(--font-mono);font-weight:700;color:#E53935">${kz(div)}</td>
       <td style="white-space:nowrap;${estadoCls==='pagar-vencido'?'color:#E53935;font-weight:700':''}">${c.vencimento ? c.vencimento : '—'}</td>
       <td><span class="pagar-badge ${estadoCls}">${estado}</span></td>
-      <td><button class="btn-sm" style="background:rgba(46,125,50,.1);color:#2E7D32" onclick=\"abrirModalPagamento('\${c.id}')\">Pagar</button></td>
+      <td><button class="btn-sm" style="background:rgba(46,125,50,.1);color:#2E7D32" onclick=\"abrirModalPagamentoForn('${c.id}')\">Pagar</button></td>
     </tr>`;
   }).join('');
 }
@@ -5726,8 +5749,8 @@ document.getElementById('save-compra').addEventListener('click', async () => {
 });
 
 /* ---------- MODAL PAGAMENTO ---------- */
-function abrirModalPagamento(compraId) {
-  const c = DB.comprasForn.find(x => x.id === compraId);
+function abrirModalPagamentoForn(compraId) {
+  const c = DB.comprasForn.find(x => String(x.id) === String(compraId));
   if (!c) return;
   _pagCompraId = compraId;
   const forn  = DB.fornecedores.find(f => f.id == c.fornId);
@@ -5868,10 +5891,11 @@ document.getElementById('save-forn').addEventListener('click', async () => {
       if(!Array.isArray(DB.fornecedores)) DB.fornecedores=[];
       DB.fornecedores.push(novo);
     }
+    await saveDB();
     closeM('modal-forn'); renderForns(); populateFornSelect();
     ['f-nome','f-tel','f-email','f-end'].forEach(i => document.getElementById(i).value = '');
     document.querySelector('#modal-forn .mtitle').lastChild.textContent = 'Novo Fornecedor';
-  } catch(e) { console.error(e); alert(e?.code==='NOT_FOUND'?'Fornecedor não encontrado.':'Não foi possível guardar o fornecedor.'); }
+  } catch(e) { console.error(e); alert(e?.code==='NOT_FOUND'?'Fornecedor não encontrado.':e?.code==='DUPLICATE_SUPPLIER_NAME'?`Já existe um fornecedor com este nome (${e.existing}).`:e?.code==='DUPLICATE_SUPPLIER_TEL'?`Este contacto já pertence ao fornecedor "${e.existing}".`:e?.code==='INVALID_NAME'?'O nome do fornecedor é obrigatório.':'Não foi possível guardar o fornecedor. Tente novamente.'); }
 });
 async function delForn(id) {
   const f = DB.fornecedores?.find(x => x.id === id); if(!f) return;
@@ -5879,6 +5903,7 @@ async function delForn(id) {
   try {
     const updated=await window.WetoSoftBusinessParties.deactivateSupplier(id);
     const idx=DB.fornecedores.findIndex(x=>x.id===id); if(idx>=0) DB.fornecedores[idx]=updated;
+    await saveDB();
     renderForns(); populateFornSelect(); fecharPainelForn();
   } catch(e) { console.error(e); alert('Não foi possível desactivar o fornecedor.'); }
 }
@@ -5923,14 +5948,15 @@ function pesquisar(){
   const found=DB.produtos.filter(p=>p.activo !== false && (p.nome.toLowerCase().includes(q)||(p.cod&&p.cod.includes(q))));
   res.style.display='block';
   res.innerHTML=found.length
-    ?found.map(p=>`<div class="sri" onclick=\"addCart('\${p.id}')\">
+    ?found.map(p=>`<div class="sri" onclick=\"addCart('${p.id}')\">
         <div><div class="srnm">${p.nome}</div><div class="srinfo">${p.cat} · Stock: ${p.stock}</div></div>
         <span class="srprc">${kz(p.preco)}</span></div>`).join('')
     :`<div style="padding:12px;font-size:13px;color:var(--text3)">Produto não encontrado</div>`;
 }
 function addCart(id){
-  const p=DB.produtos.find(x=>x.id===id);if(!p)return;
-  const ex=carrinho.find(c=>c.id===id);
+  const p=DB.produtos.find(x=>String(x.id)===String(id));if(!p)return;
+  id=p.id;
+  const ex=carrinho.find(c=>String(c.id)===String(id));
   const qtyNoCarrinho=(ex?ex.qty:0);
   if(qtyNoCarrinho>=p.stock){
     alert(`Stock insuficiente. Disponível: ${p.stock}`);return;
@@ -6153,7 +6179,7 @@ function renderVendas(){
       : `<button class="btn-sm" style="background:rgba(21,101,192,.1);color:var(--blue)" title="Ver recibo" onclick="mostrarRecibo(DB.vendas.find(x=>x.id===${v.id}))">
            <svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:currentColor"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>
          </button>
-         <button class="btn-sm" style="background:rgba(229,57,53,.1);color:#E53935" title="Emitir Nota de Crédito" onclick=\"abrirNotaCredito('\${v.id}')\">
+         <button class="btn-sm" style="background:rgba(229,57,53,.1);color:#E53935" title="Emitir Nota de Crédito" onclick=\"abrirNotaCredito('${v.id}')\">
            <svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
          </button>`;
 
@@ -6172,7 +6198,7 @@ function renderVendas(){
 let _ncVendaId = null;
 
 function abrirNotaCredito(vendaId){
-  const v = DB.vendas.find(x=>x.id===vendaId);
+  const v = DB.vendas.find(x=>String(x.id)===String(vendaId));
   if(!v) return;
   _ncVendaId = vendaId;
   const tipocod = v.tipodoc||DB.perfil.tipodoc||'TV';
@@ -9585,7 +9611,7 @@ function pesquisarClienteInline() {
 
   res.innerHTML = filtrado.map(c => {
     const saldo = c.saldo || 0;
-    return `<div onclick=\"seleccionarCliente('\${c.id}')\"
+    return `<div onclick=\"seleccionarCliente('${c.id}')\"
       style="padding:10px 14px;cursor:pointer;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;transition:background .15s"
       onmouseover="this.style.background='var(--bg3)'" onmouseout="this.style.background=''">
       <div style="width:32px;height:32px;border-radius:50%;background:var(--blue);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;flex-shrink:0">
@@ -9649,7 +9675,14 @@ async function confirmarCriarClienteRapido() {
   if (!nome) { alert('O nome é obrigatório.'); return; }
 
   if (!DB.clientes) DB.clientes = [];
-  const novo = { id: Date.now(), nome, nif, tel, saldo: 0, criadoEm: new Date().toISOString() };
+  // Mesmo serviço do cadastro completo: garante NIF único e grava na tabela de clientes.
+  let novo;
+  try { novo = await window.WetoSoftBusinessParties.createCustomer({nome,nif,tel,saldo:0}); }
+  catch(e) {
+    if (e?.code==='DUPLICATE_NIF') alert(`Já existe um cliente com o NIF ${nif}.`);
+    else { console.error(e); alert('Não foi possível criar o cliente.'); }
+    return;
+  }
   DB.clientes.push(novo);
   await saveDB();
 
@@ -9782,6 +9815,24 @@ function confirmarPagamento() {
     });
   }
   function request(req){return new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
+  const normKey=v=>String(v??'').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').toLocaleLowerCase('pt-AO');
+  const normTel=v=>String(v??'').replace(/[^0-9]/g,'').replace(/^244/,'');
+  // Unicidade de fornecedores (por tenant, entre os activos): mesmo nome ou mesmo contacto telefónico.
+  function assertSupplierUnique(t,tenantId,row,ignoreId){
+    return new Promise((resolve,reject)=>{
+      const req=t.objectStore('suppliers').openCursor();
+      req.onsuccess=e=>{
+        const cur=e.target.result; if(!cur){resolve();return;}
+        const x=cur.value;
+        if(x.tenantId===tenantId && x.activo!==false && x.id!==ignoreId){
+          if(normKey(x.nome)===normKey(row.nome)){reject(Object.assign(new Error('Fornecedor duplicado (nome)'),{code:'DUPLICATE_SUPPLIER_NAME',existing:x.nome}));return;}
+          if(normTel(row.tel).length>=7 && normTel(x.tel)===normTel(row.tel)){reject(Object.assign(new Error('Fornecedor duplicado (contacto)'),{code:'DUPLICATE_SUPPLIER_TEL',existing:x.nome}));return;}
+        }
+        cur.continue();
+      };
+      req.onerror=()=>reject(req.error);
+    });
+  }
   async function createCustomer(input){
     const tenantId=tenant(); const nif=String(input.nif||'999999999').trim(); const id=uid('cli'); const stamp=now();
     const row={id,tenantId,nome:String(input.nome||'').trim(),nif,tel:String(input.tel||''),email:String(input.email||''),morada:String(input.morada||''),saldo:Number(input.saldo)||0,activo:true,criadoEm:stamp,createdAt:stamp,updatedAt:stamp};
@@ -9798,12 +9849,18 @@ function confirmarPagamento() {
     const tenantId=tenant(); const existing=await DBX.get('suppliers',id); if(!existing || existing.tenantId!==tenantId) throw Object.assign(new Error('Fornecedor não encontrado'),{code:'NOT_FOUND'});
     const row={...existing,nome:String(input.nome||existing.nome).trim(),tel:String(input.tel||''),email:String(input.email||''),end:String(input.end||''),tenantId,updatedAt:now()};
     if(!row.nome) throw Object.assign(new Error('Nome obrigatório'),{code:'INVALID_NAME'});
-    await tx(['suppliers','audit_log'],t=>{t.objectStore('suppliers').put(row);t.objectStore('audit_log').put(audit('SUPPLIER_UPDATED','supplier',id,tenantId));}); return row;
+    await tx(['suppliers','audit_log'],t=>{
+      assertSupplierUnique(t,tenantId,row,id).then(()=>{t.objectStore('suppliers').put(row);t.objectStore('audit_log').put(audit('SUPPLIER_UPDATED','supplier',id,tenantId));})
+        .catch(err=>{t.__wsError=err;try{t.abort()}catch(_){}});
+    }); return row;
   }
   async function createSupplier(input){
     const tenantId=tenant(); const stamp=now(); const id=uid('forn'); const row={id,tenantId,nome:String(input.nome||'').trim(),tel:String(input.tel||''),email:String(input.email||''),end:String(input.end||''),activo:true,createdAt:stamp,updatedAt:stamp};
     if(!row.nome) throw Object.assign(new Error('Nome obrigatório'),{code:'INVALID_NAME'});
-    await tx(['suppliers','audit_log'],t=>{t.objectStore('suppliers').put(row);t.objectStore('audit_log').put(audit('SUPPLIER_CREATED','supplier',id,tenantId));}); return row;
+    await tx(['suppliers','audit_log'],t=>{
+      assertSupplierUnique(t,tenantId,row,null).then(()=>{t.objectStore('suppliers').put(row);t.objectStore('audit_log').put(audit('SUPPLIER_CREATED','supplier',id,tenantId));})
+        .catch(err=>{t.__wsError=err;try{t.abort()}catch(_){}});
+    }); return row;
   }
   async function deactivateSupplier(id){
     const tenantId=tenant(); const existing=await DBX.get('suppliers',id); if(!existing || existing.tenantId!==tenantId) throw Object.assign(new Error('Fornecedor não encontrado'),{code:'NOT_FOUND'});
@@ -9904,6 +9961,7 @@ async function confirmarNovoCliente() {
     const novo = await window.WetoSoftBusinessParties.createCustomer({nome,nif,tel,email,morada,saldo:0});
     if (!Array.isArray(DB.clientes)) DB.clientes=[];
     DB.clientes.push(novo);
+    await saveDB();
     closeM('modal-novo-cliente'); renderClientes();
     mostrarToastSucesso(`Cliente "${nome}" cadastrado com sucesso`);
   } catch(e) {
@@ -9926,7 +9984,7 @@ async function eliminarCliente(id) {
       tx.objectStore('customers').put(updated);
       tx.objectStore('audit_log').put({id:`audit-cli-${id}-${Date.now()}`,tenantId,event:'CUSTOMER_DEACTIVATED',entity:'customer',entityId:id,createdAt:new Date().toISOString(),payload:{}});
     });
-    Object.assign(c,updated); renderClientes();
+    Object.assign(c,updated); await saveDB(); renderClientes();
   } catch(e) { console.error(e); alert('Não foi possível desactivar o cliente.'); }
 }
 
@@ -10422,12 +10480,14 @@ document.addEventListener('DOMContentLoaded', () => {
   function getInstallId(){let id=readJSON(LS_INSTALL,null);if(!id){id=uuid();writeJSON(LS_INSTALL,id)}return id}
 
   const Tenant={
-    get(){return readJSON(LS_TENANT,null)},
+    publish(t){ if(t&&t.id){ window.WetoSoftTenant=t; try{localStorage.setItem('ws-tenant-id',t.id)}catch(_){} } return t; },
+    get(){return this.publish(readJSON(LS_TENANT,null))},
     ensure(){
       let t=this.get();
       if(!t){
         t={id:'tenant-'+uuid(),name:'Empresa local',status:'active',createdAt:new Date().toISOString(),installationId:getInstallId()};
         writeJSON(LS_TENANT,t);
+        this.publish(t);
       }
       return t;
     },
@@ -10760,7 +10820,8 @@ window.WetoSoftLicenseConfig = Object.freeze({
       // Migrar password antiga em claro imediatamente para hash.
       if(found.pass){found.passHash=await hashPassword(found.pass);delete found.pass;list[idx]=found;saveUsers(list);}
       const safeUser=CORE?.Security?.sanitizeUser(found) || {id:found.id,nome:found.nome,user:found.username||found.user,email:found.email,role:found.role||'operador'};
-      window.currentUser=safeUser;
+      // `currentUser` é um `let` global (outro script): window.currentUser não o altera, e renderDash()/setupRole() liam null.
+      currentUser=safeUser; window.currentUser=safeUser;
       if(CORE?.Session) CORE.Session.start(safeUser);
       window.WetoSoftState ? window.WetoSoftState.set(LS_CURRENT,safeUser) : localStorage.setItem(LS_CURRENT,JSON.stringify(safeUser));
       if(CORE?.Security) CORE.Security.audit('AUTH_LOGIN_SUCCESS',{role:safeUser.role});
@@ -11039,7 +11100,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
         const c=tx.objectStore('cash'), a=tx.objectStore('audit_log'), req=c.get(cashKey(t)), ts=now();
         req.onsuccess=()=>{ const row=req.result; if(!row||row.tenantId!==t||row.estado!=='aberta'){reject(new AppError('Caixa fechada.','CASH_CLOSED'));return;}
           row.movimentos=Array.isArray(row.movimentos)?row.movimentos:[];
-          row.movimentos.push({id:rid('cash-mov'),tenantId:t,tipo:type,direcao:type==='SAIDA'?'saida':'entrada',metodo,value:amount,valor:amount,reference,description,entityId,createdAt:ts}); row.updatedAt=ts;
+          row.movimentos.push({id:rid('cash-mov'),tenantId:t,tipo:type,direcao:type==='SAIDA'?'saida':'entrada',metodo:method,method,value:amount,valor:amount,reference,description,entityId,createdAt:ts}); row.updatedAt=ts;
           c.put(row); window.WetoSoftPersistence?.updateSnapshotInTransaction(tx,data=>{data.caixa=row;}); a.put({id:rid('audit-cash'),tenantId:t,event:'CASH_MOVEMENT',entity:'cash',entityId:cashKey(t),createdAt:ts,payload:{type,method,amount,reference,entityId}}); resolve(row);
         }; req.onerror=()=>reject(req.error);
       }));
