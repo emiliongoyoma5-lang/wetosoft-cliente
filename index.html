@@ -10778,6 +10778,26 @@ window.WetoSoftLicenseConfig = Object.freeze({
     finally{btn.disabled=false;btn.textContent='Entrar';}
   };
 
+  // Terminar sessão: o botão da barra lateral não tinha nenhum handler associado.
+  window.doLogout=async function(){
+    try{
+      if(typeof carrinho!=='undefined' && carrinho.length && !confirm('Há uma venda em curso no carrinho. Terminar a sessão e descartá-la?'))return;
+      if(CORE?.Security) CORE.Security.audit('AUTH_LOGOUT',{});
+      if(CORE?.Session) CORE.Session.clear();
+      if(window.WetoSoftState){await window.WetoSoftState.remove?.(LS_CURRENT);await window.WetoSoftState.remove?.(LS_FIRST);}
+      else {localStorage.removeItem(LS_CURRENT);localStorage.removeItem(LS_FIRST);}
+    }catch(e){console.warn('[WetoSoft] logout:',e);}
+    window.currentUser=null;
+    // Recarregar garante que nenhum dado do utilizador anterior fica em memória.
+    location.reload();
+  };
+  (function bindLogout(){
+    const b=document.getElementById('logout-btn'); if(!b)return;
+    b.setAttribute('role','button'); b.setAttribute('tabindex','0');
+    b.addEventListener('click',()=>window.doLogout());
+    b.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();window.doLogout();}});
+  })();
+
   window.alterarMinhaPassword=async function(){
     const atual=document.getElementById('ut-pass-atual')?.value||'', nova=document.getElementById('ut-pass-nova')?.value||'', conf=document.getElementById('ut-pass-confirmar')?.value||'', hint=document.getElementById('ut-pass-hint');
     if(!atual){hint.textContent='⚠️ Introduza a password actual.';return;} if(nova.length<8){hint.textContent='⚠️ A nova password deve ter pelo menos 8 caracteres.';return;} if(nova!==conf){hint.textContent='⚠️ As passwords não coincidem.';return;}
