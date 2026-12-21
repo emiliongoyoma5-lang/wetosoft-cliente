@@ -4781,6 +4781,10 @@ document.getElementById('btn-nv').addEventListener('click',()=>{
 });
 document.getElementById('cancel-venda').addEventListener('click',()=>closeM('modal-venda'));
 
+/* Documento que conta para receita/IVA/stock: não anulado e não é a Nota de Crédito que o anula
+   (original anulado + NC negativa contariam duas vezes: receita ficava negativa). */
+function vendaValida(v){ return !!v && v.status!=='A' && v.tipodoc!=='NC'; }
+
 /* DASHBOARD */
 function renderDash(){
   const agora = new Date();
@@ -4798,7 +4802,7 @@ function renderDash(){
 
   // Vendas de hoje
   const hoje = agora.toLocaleDateString('pt-AO');
-  const vendasHoje = DB.vendas.filter(v => v.data === hoje && v.status !== 'A');
+  const vendasHoje = DB.vendas.filter(v => v.data === hoje && vendaValida(v));
   const receitaHoje = vendasHoje.reduce((a,v) => a + v.total, 0);
   const lucroHoje   = vendasHoje.reduce((a,v) => a + (v.lucro||0), 0);
   const ticketMedio = vendasHoje.length ? receitaHoje / vendasHoje.length : 0;
@@ -4821,7 +4825,7 @@ function renderDash(){
   const caixa = getCaixa ? getCaixa() : null;
   const caixaAberta = caixa && caixa.estado === 'aberta';
   if(caixaAberta){
-    const totalDinheiro = (caixa.movimentos||[]).filter(m=>m.metodo==='dinheiro').reduce((a,m)=>a+m.valor,0);
+    const totalDinheiro = (caixa.movimentos||[]).filter(m=>m.metodo==='dinheiro'||m.metodo==='troco').reduce((a,m)=>a+(m.direcao==='saida'||m.tipo==='SAIDA'||m.metodo==='troco'?-(m.valor||0):(m.valor||0)),0);
     set('dash-caixa-val', kz(caixa.fundoInicial + totalDinheiro));
     set('dash-caixa-estado', `Aberta desde ${caixa.horaAbertura}`);
     const btnLabel = document.getElementById('dash-btn-caixa-label');
@@ -4950,7 +4954,7 @@ function renderDashMiniChart(){
     const d=new Date(); d.setDate(hoje.getDate()-i); d.setHours(0,0,0,0);
     labels.push(['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'][d.getDay()]);
     dias.push(d.toLocaleDateString('pt-AO'));
-    vals.push(DB.vendas.filter(v=>v.data===d.toLocaleDateString('pt-AO')&&v.status!=='A').reduce((a,v)=>a+v.total,0));
+    vals.push(DB.vendas.filter(v=>v.data===d.toLocaleDateString('pt-AO')&&vendaValida(v)).reduce((a,v)=>a+v.total,0));
   }
   const mx = Math.max(...vals, 1);
   const totalSemana = vals.reduce((a,b)=>a+b, 0);
@@ -5267,7 +5271,7 @@ document.getElementById('btn-np').addEventListener('click',()=>{
 });
 
 function editProd(id){
-  const p = DB.produtos.find(x => x.id === id); if(!p) return;
+  const p = DB.produtos.find(x => String(x.id) === String(id)); if(!p) return;
   editProdId = id;
   _prodDuplicadoId  = null;
   _ignorarDuplicado = false;
@@ -5485,7 +5489,7 @@ function registarMovimentoStock(prodId, tipo, qty, antes, depois, obs='', emNovo
   }
 }
 async function delProd(id){
-  const p = DB.produtos.find(x => x.id === id);
+  const p = DB.produtos.find(x => String(x.id) === String(id));
   if(!p) return;
   if(!confirm(`Desactivar o produto "${p.nome}"?\n\nO produto deixará de aparecer nas vendas mas o histórico é mantido.`)) return;
   /* Soft delete local */
@@ -6200,6 +6204,7 @@ let _ncVendaId = null;
 function abrirNotaCredito(vendaId){
   const v = DB.vendas.find(x=>String(x.id)===String(vendaId));
   if(!v) return;
+  if(v.status==='A' || v.tipodoc==='NC'){ alert('Este documento já está anulado ou é uma Nota de Crédito; não pode ser anulado novamente.'); return; }
   _ncVendaId = vendaId;
   const tipocod = v.tipodoc||DB.perfil.tipodoc||'TV';
   const num = String(v.id).padStart(3,'0');
@@ -6222,8 +6227,9 @@ document.getElementById('nc-motivo').addEventListener('change',function(){
 
 async function confirmarNotaCredito(){
   if(!_ncVendaId) return;
-  const v = DB.vendas.find(x=>x.id===_ncVendaId);
+  const v = DB.vendas.find(x=>String(x.id)===String(_ncVendaId));
   if(!v) return;
+  if(v.status==='A' || v.tipodoc==='NC'){ alert('Este documento já está anulado.'); return; }
   const motivo = document.getElementById('nc-motivo').value;
   // Apenas I e N são válidos (D.P. 71/25, Anexo I, documentCancelReason)
   const motivoTexto = motivo==='I'?'Identificação incorrecta do adquirente'
@@ -6266,6 +6272,14 @@ async function confirmarNotaCredito(){
     hash: null
   };
   DB.vendas.push(nc);
+
+  // Devolver ao stock as quantidades do documento anulado (ficam registadas como movimento).
+  (v.itens||[]).forEach(i=>{
+    const prod=DB.produtos.find(x=>String(x.id)===String(i.id)); if(!prod)return;
+    const antes=Number(prod.stock)||0, qtd=Number(i.qty)||0; if(qtd<=0)return;
+    prod.stock=antes+qtd;
+    registarMovimentoStock(prod.id,'ENTRADA',qtd,antes,prod.stock,`Devolução ao stock — anulação de ${v.docNum||('Doc '+v.id)} (${ncDocNum})`);
+  });
 
   // O hash e a nota são persistidos antes de confirmar a operação ao utilizador.
   nc.hash = await calcularHashDocumento(nc);
@@ -6522,7 +6536,7 @@ function exportarCSV(tipo) {
   else if (tipo === 'financeiro') {
     nome = `relatorio-financeiro-${hoje}.csv`;
     const porProd = {};
-    DB.vendas.filter(v => v.status !== 'A').forEach(v => v.itens.forEach(i => {
+    DB.vendas.filter(v => vendaValida(v)).forEach(v => v.itens.forEach(i => {
       if (!porProd[i.nome]) porProd[i.nome] = { qtd:0, receita:0, custo:0 };
       const p = DB.produtos.find(x => x.nome === i.nome);
       porProd[i.nome].qtd     += i.qty;
@@ -6544,7 +6558,7 @@ function exportarCSV(tipo) {
     nome = `relatorio-fiscal-${hoje}.csv`;
     const linhas = [
       ['Nº Documento','Tipo','Data','Cliente','NIF','Base Tributável (Kz)','IVA (Kz)','Total (Kz)','Regime IVA','Estado AGT'],
-      ...DB.vendas.filter(v => v.status !== 'A').map(v => [
+      ...DB.vendas.filter(v => vendaValida(v)).map(v => [
         v.docNum || `${v.tipodoc||'TV'} ${String(v.id).padStart(3,'0')}`,
         v.tipodoc || 'TV',
         v.data,
@@ -6634,7 +6648,7 @@ function exportarRelatorioPDF(tipo) {
 
   else if (tipo === 'financeiro') {
     const porProd = {};
-    DB.vendas.filter(v=>v.status!=='A').forEach(v=>v.itens.forEach(i=>{
+    DB.vendas.filter(v=>vendaValida(v)).forEach(v=>v.itens.forEach(i=>{
       if(!porProd[i.nome])porProd[i.nome]={qtd:0,receita:0,custo:0};
       const p=DB.produtos.find(x=>x.nome===i.nome);
       porProd[i.nome].qtd+=i.qty;
@@ -6660,7 +6674,7 @@ function exportarRelatorioPDF(tipo) {
   }
 
   else if (tipo === 'fiscal') {
-    const docs    = DB.vendas.filter(v=>v.status!=='A');
+    const docs    = DB.vendas.filter(v=>vendaValida(v));
     const totalIVA= docs.reduce((a,v)=>a+(v.ivaValor||0),0);
     const anulados= DB.vendas.filter(v=>v.status==='A').length;
     corpo = `
@@ -8719,7 +8733,7 @@ async function pesquisarImpressoraBT(){const a=window.WetoSoftHardware&&window.W
 
 /* ── ENTRADA DE STOCK ────────────────────────────────────── */
 function abrirEntradaStock(prodId) {
-  const p = DB.produtos.find(x => x.id === prodId);
+  const p = DB.produtos.find(x => String(x.id) === String(prodId));
   if (!p) return;
   document.getElementById('entrada-prod-id').value      = prodId;
   document.getElementById('entrada-prod-nome').textContent = p.nome;
@@ -8733,8 +8747,8 @@ function abrirEntradaStock(prodId) {
 }
 
 function actualizarPreviewEntrada() {
-  const prodId = Number(document.getElementById('entrada-prod-id').value);
-  const p      = DB.produtos.find(x => x.id === prodId);
+  const prodId = document.getElementById('entrada-prod-id').value;
+  const p      = DB.produtos.find(x => String(x.id) === String(prodId));
   const qty    = parseInt(document.getElementById('entrada-qty').value) || 0;
   const prev   = document.getElementById('entrada-preview');
   const res    = document.getElementById('entrada-resultado');
@@ -8747,11 +8761,11 @@ function actualizarPreviewEntrada() {
 }
 
 async function confirmarEntradaStock() {
-  const prodId = Number(document.getElementById('entrada-prod-id').value);
+  const prodId = document.getElementById('entrada-prod-id').value;
   const qty    = parseInt(document.getElementById('entrada-qty').value) || 0;
   const compra = parseFloat(document.getElementById('entrada-compra').value) || 0;
   const obs    = document.getElementById('entrada-obs').value.trim() || 'Entrada manual';
-  const p      = DB.produtos.find(x => x.id === prodId);
+  const p      = DB.produtos.find(x => String(x.id) === String(prodId));
 
   if (!p) return;
   if (qty <= 0) { alert('Introduza uma quantidade válida.'); return; }
@@ -8760,7 +8774,7 @@ async function confirmarEntradaStock() {
   p.stock += qty;
   if (compra > 0) p.compra = compra;
 
-  registarMovimentoStock(prodId, 'ENTRADA', qty, stockAntes, p.stock, obs);
+  registarMovimentoStock(p.id, 'ENTRADA', qty, stockAntes, p.stock, obs);
   await saveDB();
   closeM('modal-entrada-stock');
   renderProds();
@@ -8769,7 +8783,7 @@ async function confirmarEntradaStock() {
 
 /* ── HISTÓRICO DE MOVIMENTOS ─────────────────────────────── */
 function verMovimentos(prodId) {
-  const p = DB.produtos.find(x => x.id === prodId);
+  const p = DB.produtos.find(x => String(x.id) === String(prodId));
   if (!p) return;
   document.getElementById('mov-prod-nome').textContent = `${p.nome} — Stock actual: ${p.stock} un.`;
   const movs = (p.movimentos || []).slice().reverse();
@@ -8884,7 +8898,7 @@ function renderRelVendas() {
   // Gráfico 1: Linha — últimos 30 dias
   const dias = ultimos30Dias();
   const valoresDias = dias.map(d =>
-    DB.vendas.filter(v => v.data === d && v.status !== 'A')
+    DB.vendas.filter(v => v.data === d && vendaValida(v))
              .reduce((a, v) => a + v.total, 0)
   );
   criarOuActualizarChart('chart-vendas-linha', 'line', {
@@ -8903,7 +8917,7 @@ function renderRelVendas() {
   // Gráfico 2: Barras — por dia da semana
   const nomesDia = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
   const porDia = [0,0,0,0,0,0,0];
-  DB.vendas.filter(v => v.status !== 'A').forEach(v => {
+  DB.vendas.filter(v => vendaValida(v)).forEach(v => {
     const d = new Date(v.dataISO || v.data);
     if (!isNaN(d)) porDia[d.getDay()] += v.total;
   });
@@ -8989,7 +9003,7 @@ function renderRelStock() {
 /* ── FINANCEIRO ──────────────────────────────────────────── */
 function renderRelFinanceiro() {
   const prods  = DB.produtos || [];
-  const vendas = DB.vendas.filter(v => v.status !== 'A');
+  const vendas = DB.vendas.filter(v => vendaValida(v));
 
   // Calcular lucro realizado por produto
   const lucroMap = {};
@@ -9074,8 +9088,8 @@ function renderRelFinanceiro() {
 function renderRelFiscal() {
   const vendas = DB.vendas;
 
-  const ivaTotal   = vendas.filter(v => v.status !== 'A').reduce((a, v) => a + (v.ivaValor || 0), 0);
-  const baseTotal  = vendas.filter(v => v.status !== 'A').reduce((a, v) => a + (v.baseIva  || v.total || 0), 0);
+  const ivaTotal   = vendas.filter(v => vendaValida(v)).reduce((a, v) => a + (v.ivaValor || 0), 0);
+  const baseTotal  = vendas.filter(v => vendaValida(v)).reduce((a, v) => a + (v.baseIva  || v.total || 0), 0);
   const emitidos   = vendas.length;
   const anulados   = vendas.filter(v => v.status === 'A').length;
 
@@ -9087,7 +9101,7 @@ function renderRelFiscal() {
   // Gráfico 1: IVA por mês
   const meses = ultimos6Meses();
   const ivaMensal = meses.map(m =>
-    vendas.filter(v => v.status !== 'A').reduce((a, v) => {
+    vendas.filter(v => vendaValida(v)).reduce((a, v) => {
       const d = new Date(v.dataISO || v.data?.split('/').reverse().join('-') || 0);
       return d.getMonth() === m.mes && d.getFullYear() === m.ano ? a + (v.ivaValor || 0) : a;
     }, 0)
@@ -9190,7 +9204,7 @@ function renderAnaliseProdutos() {
   // Calcular totais
   let totalInvestido = 0, totalPotencial = 0;
   const lucroRealMap = {};
-  DB.vendas.filter(v => v.status !== 'A').forEach(v => {
+  DB.vendas.filter(v => vendaValida(v)).forEach(v => {
     const dv = new Date(v.dataISO || 0);
     if (dv.getMonth() === mes && dv.getFullYear() === ano) {
       (v.itens || []).forEach(item => {
@@ -9438,8 +9452,8 @@ async function fecharCaixa() {
 
 function calcularTotalMetodo(caixa, metodo) {
   return (caixa.movimentos || [])
-    .filter(m => m.metodo === metodo || (metodo === 'dinheiro' && !m.metodo))
-    .reduce((a, m) => a + (m.direcao === 'saida' || m.tipo === 'SAIDA' ? -(m.valor || 0) : (m.valor || 0)), 0);
+    .filter(m => m.metodo === metodo || (metodo === 'dinheiro' && (!m.metodo || m.metodo === 'troco')))
+    .reduce((a, m) => a + (m.direcao === 'saida' || m.tipo === 'SAIDA' || m.metodo === 'troco' ? -(m.valor || 0) : (m.valor || 0)), 0);
 }
 
 async function registarMovimentoCaixa(venda, pagamento) {
@@ -9529,12 +9543,12 @@ function renderCaixa() {
   }
 
   // Calcular totais do dia a partir das vendas
-  const vendasHoje = DB.vendas.filter(v => v.data === hoje && v.status !== 'A');
+  const vendasHoje = DB.vendas.filter(v => v.data === hoje && vendaValida(v));
   const totalDia   = vendasHoje.reduce((a, v) => a + v.total, 0);
 
   // Totais por método
   const movs = caixa?.movimentos || [];
-  const totDinheiro     = movs.filter(m => m.metodo === 'dinheiro').reduce((a, m) => a + (m.direcao === 'saida' || m.tipo === 'SAIDA' ? -m.valor : m.valor), 0);
+  const totDinheiro     = movs.filter(m => m.metodo === 'dinheiro' || m.metodo === 'troco').reduce((a, m) => a + (m.direcao === 'saida' || m.tipo === 'SAIDA' || m.metodo === 'troco' ? -m.valor : m.valor), 0);
   const totTPA          = movs.filter(m => m.metodo === 'tpa').reduce((a, m) => a + (m.direcao === 'saida' || m.tipo === 'SAIDA' ? -m.valor : m.valor), 0);
   const totTransferencia= movs.filter(m => m.metodo === 'transferencia').reduce((a, m) => a + (m.direcao === 'saida' || m.tipo === 'SAIDA' ? -m.valor : m.valor), 0);
 
@@ -9885,7 +9899,7 @@ function renderClientes() {
 
   // Cards
   const totalDivida  = sourceClientes.reduce((a, c) => a + (c.saldo || 0), 0);
-  const totalVendas  = DB.vendas.filter(v => v.clienteNif !== '999999999' && v.status !== 'A')
+  const totalVendas  = DB.vendas.filter(v => v.clienteNif !== '999999999' && vendaValida(v))
                                 .reduce((a, v) => a + v.total, 0);
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
   set('cli-total-count',  sourceClientes.length);
@@ -9901,7 +9915,7 @@ function renderClientes() {
   }
 
   tb.innerHTML = lista.map(c => {
-    const nCompras = DB.vendas.filter(v => v.clienteNif === c.nif && v.status !== 'A').length;
+    const nCompras = DB.vendas.filter(v => v.clienteNif === c.nif && vendaValida(v)).length;
     const saldo    = c.saldo || 0;
     return `<tr>
       <td>
@@ -9992,7 +10006,7 @@ function verHistorialCliente(id) {
   const c = DB.clientes?.find(x => x.id === id);
   if (!c) return;
 
-  const vendas = DB.vendas.filter(v => v.clienteNif === c.nif && v.status !== 'A')
+  const vendas = DB.vendas.filter(v => v.clienteNif === c.nif && vendaValida(v))
                            .sort((a, b) => new Date(b.dataISO||0) - new Date(a.dataISO||0));
 
   const totalGasto = vendas.reduce((a, v) => a + v.total, 0);
