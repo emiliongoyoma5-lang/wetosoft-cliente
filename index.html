@@ -10866,6 +10866,24 @@ window.WetoSoftLicenseConfig = Object.freeze({
     // Recarregar garante que nenhum dado do utilizador anterior fica em memória.
     location.reload();
   };
+  // Leitor de códigos USB/Bluetooth (emula teclado): no Caixa, ler um código adiciona o produto ao carrinho.
+  (function bindBarcodeScanner(){
+    // O hub de hardware inicializa depois deste bloco: esperar pelo adaptador antes de ligar o leitor.
+    let tries=0; const wait=setInterval(()=>{
+      const hw=window.WetoSoftHardware, sc=hw&&hw.adapters&&hw.adapters.keyboardScanner;
+      if(sc&&sc.start){clearInterval(wait);arm(sc);} else if(++tries>100)clearInterval(wait);
+    },100);
+    function arm(sc){
+    const norm=v=>String(v??'').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    sc.start(code=>{
+      const scr=document.getElementById('screen-caixa');
+      if(!scr||!scr.classList.contains('active')||typeof DB==='undefined')return;
+      const p=(DB.produtos||[]).find(x=>x.activo!==false&&norm(x.cod)===norm(code));
+      if(!p){ if(typeof mostrarToastSucesso==='function')mostrarToastSucesso('⚠️ Código não encontrado: '+code); return; }
+      if(typeof addCart==='function')addCart(String(p.id));
+    });
+    }
+  })();
   (function bindLogout(){
     const b=document.getElementById('logout-btn'); if(!b)return;
     b.setAttribute('role','button'); b.setAttribute('tabindex','0');
