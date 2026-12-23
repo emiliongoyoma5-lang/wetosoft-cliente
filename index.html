@@ -2519,6 +2519,9 @@ tr:hover td{background:var(--bg3)}
 <div class="ni" data-nav="relatorios">
 <svg viewbox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"></path></svg>Relatórios
         </div>
+<div class="ni" data-nav="contabilidade">
+<svg viewbox="0 0 24 24"><path d="M4 4h16v2H4zm0 4h10v2H4zm0 4h16v2H4zm0 4h10v2H4zm13-7l5 3.5-5 3.5z"></path></svg>Contabilidade
+        </div>
 </div>
 <div class="sb-div"></div>
 <div class="sb-sec">
@@ -3723,6 +3726,21 @@ tr:hover td{background:var(--bg3)}
 </div>
 </div>
 <!-- AGT INTEGRAÇÃO -->
+<div class="screen" id="screen-contabilidade">
+<div class="stitle">Contabilidade</div>
+<div class="ssub">Lançamentos automáticos por partidas dobradas, a partir das vendas, compras e pagamentos</div>
+<div style="display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap">
+<button class="cfg-tab active" data-ct="balancete" onclick="mudarTabContab(this)">⚖️ Balancete</button>
+<button class="cfg-tab" data-ct="diario" onclick="mudarTabContab(this)">📒 Diário</button>
+</div>
+<div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:14px">
+<div class="field"><label>De</label><input type="date" id="ct-de" onchange="renderContabilidade()"></div>
+<div class="field"><label>Até</label><input type="date" id="ct-ate" onchange="renderContabilidade()"></div>
+<button class="btn-sm" onclick="exportarContabCSV()" style="padding:9px 14px">⬇️ Exportar CSV</button>
+</div>
+<div id="contab-corpo"></div>
+<div class="fb" style="margin-top:14px;font-size:12px">Plano de contas proposto — valide-o com o seu contabilista. Ajustes manuais de stock e o fundo inicial da caixa ainda não geram lançamentos.</div>
+</div>
 <div class="screen" id="screen-agt">
 <div class="stitle">AGT — Integração Fiscal</div>
 <div class="ssub">Submissão electrónica de documentos conforme D.P. 71/25 e D.E. 683/25</div>
@@ -4719,11 +4737,13 @@ async function doLogin(){
 /* PERFIS: admin vê tudo; gestor/operador não gerem utilizadores, definições nem AGT; vendedor só vende. */
 const ROLE_LABEL={admin:'Administrador',gestor:'Gestor',operador:'Operador',vendedor:'Vendedor'};
 const ADMIN_ONLY_SCREENS=['utilizadores','configuracoes','agt'];
+const MANAGER_SCREENS=['contabilidade'];
 const SELLER_SCREENS=['dashboard','caixa','vendas','clientes','perfil'];
 function canAccessScreen(name){
   const role=(currentUser&&currentUser.role)||'';
   if(role==='admin')return true;
   if(role==='vendedor')return SELLER_SCREENS.includes(name);
+  if(MANAGER_SCREENS.includes(name))return role==='gestor';
   return !ADMIN_ONLY_SCREENS.includes(name);
 }
 function setupRole(){
@@ -4745,6 +4765,7 @@ function navigate(name){
   if(name==='produtos'){renderProds();inicializarFiltroAnaliseProdutos();}
   if(name==='fornecedores')renderForns();
   if(name==='vendas')renderVendas();
+  if(name==='contabilidade'&&typeof renderContabilidade==='function')renderContabilidade();
   if(name==='stock')renderStock();
   if(name==='relatorios'){renderRelatorios();renderRelVendas();}
   if(name==='perfil')carregarPerfil();
@@ -6041,6 +6062,11 @@ document.getElementById('save-venda').addEventListener('click-interno',async ()=
     return a+((p&&Number(p.compra)>0?Number(c.preco)-Number(p.compra):0)*Number(c.qty||0));
   },0);
 
+  const custoMercadoria=carrinho.reduce((a,c)=>{
+    const p=DB.produtos.find(x=>String(x.id)===String(c.id));
+    return a+(p&&Number(p.compra)>0?Number(p.compra)*Number(c.qty||0):0);
+  },0);
+
   const tipodoc = DB.perfil.tipodoc || 'TV';
   const serie = proximoNumeroSerie(tipodoc);
   const docNum = formatarNumeroDoc(tipodoc, serie.ano, serie.num);
@@ -6057,7 +6083,7 @@ document.getElementById('save-venda').addEventListener('click-interno',async ()=
     tenantId, docNum, serieChave: serie.chave, serieNum: serie.num, tipodoc,
     status:'N', data:agora.toLocaleDateString('pt-AO'), hora:agora.toLocaleTimeString('pt-AO',{hour:'2-digit',minute:'2-digit'}),
     dataISO:agora.toISOString(), createdAt:agora.toISOString(), updatedAt:agora.toISOString(),
-    itens:carrinho.map(c=>({id:c.id,nome:c.nome,qty:Number(c.qty),preco:Number(c.preco)})), total, lucro,
+    itens:carrinho.map(c=>({id:c.id,nome:c.nome,qty:Number(c.qty),preco:Number(c.preco)})), total, lucro, custoMercadoria,
     clienteId, clienteNif, clienteNome,
     ivaRegime, ivaRate, baseIva, ivaValor,
     pagDinheiro:dinheiro, pagTPA:tpa, pagTransferencia:transferencia, pagCredito:credito, troco,
@@ -6258,6 +6284,7 @@ async function confirmarNotaCredito(){
     itens: v.itens.map(i=>({...i, preco: -i.preco})),
     total: -v.total,
     lucro: -(v.lucro||0),
+    custoMercadoria: -(v.custoMercadoria||0),
     clienteNif: v.clienteNif||'999999999',
     clienteNome: v.clienteNome||'Consumidor Final',
     ivaRegime: v.ivaRegime||'NS',
@@ -11574,5 +11601,137 @@ window.WetoSoftLicenseConfig = Object.freeze({
 })();
 </script>
 
+<style>
+#screen-contabilidade .field{display:flex;flex-direction:column;gap:4px}
+#screen-contabilidade .field label{font-size:12px;color:var(--text3)}
+#screen-contabilidade .fb{padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg3);font-size:13px}
+#screen-contabilidade .fb.ok{border-color:#16865b;color:#16865b}#screen-contabilidade .fb.err{border-color:#c94b55;color:#c94b55}
+#screen-contabilidade .fb dl{margin:8px 0 0;display:grid;grid-template-columns:1fr auto;gap:4px 18px;color:var(--text)}
+#screen-contabilidade .fb dt{color:var(--text3)}#screen-contabilidade .fb dd{margin:0;font-weight:700;text-align:right}
+#screen-contabilidade .tbl-wrap{overflow-x:auto}
+</style>
+<script>
+/* ============================================================
+   CONTABILIDADE (Fase 1) — lançamentos por partidas dobradas, DERIVADOS dos documentos.
+   Os documentos (vendas, notas de crédito, compras, pagamentos) é que são a fonte de verdade
+   e já são imutáveis; o diário é recalculado deles, por isso nunca fica desfasado.
+   Plano de contas: PROPOSTA a validar com o contabilista.
+   ============================================================ */
+(function(){
+  'use strict';
+  const PLANO=[
+    {cod:'26',nome:'Mercadorias',natureza:'D'},
+    {cod:'31',nome:'Clientes',natureza:'D'},
+    {cod:'32',nome:'Fornecedores',natureza:'C'},
+    {cod:'34',nome:'Estado — IVA liquidado',natureza:'C'},
+    {cod:'43',nome:'Bancos (TPA e transferências)',natureza:'D'},
+    {cod:'45',nome:'Caixa',natureza:'D'},
+    {cod:'61',nome:'Custo das mercadorias vendidas',natureza:'D'},
+    {cod:'71',nome:'Vendas',natureza:'C'}
+  ];
+  const NOME=Object.fromEntries(PLANO.map(c=>[c.cod,c.nome]));
+  const r2=n=>Math.round((Number(n)||0)*100)/100;
+  const isoDia=v=>{
+    if(v==null||v==='')return null;
+    if(typeof v==='number'&&v>1e11)return new Date(v).toISOString().slice(0,10);
+    const m=String(v).match(/^(\d{4})-(\d{2})-(\d{2})/); if(m)return `${m[1]}-${m[2]}-${m[3]}`;
+    const b=String(v).match(/^(\d{2})\/(\d{2})\/(\d{4})/); if(b)return `${b[3]}-${b[2]}-${b[1]}`;
+    return null;
+  };
+  const metodoConta=m=>String(m||'dinheiro').toLowerCase()==='dinheiro'?'45':'43';
+  const linha=(conta,deb,cred)=>({conta,deb:r2(deb),cred:r2(cred)});
+
+  function lancamentoVenda(v){
+    const total=r2(v.total), base=r2(v.baseIva!=null?v.baseIva:total), iva=r2(total-base);
+    const L=[];
+    const dinheiro=r2((Number(v.pagDinheiro)||0)-(Number(v.troco)||0)), banco=r2((Number(v.pagTPA)||0)+(Number(v.pagTransferencia)||0)), cred=r2(Number(v.pagCredito)||0);
+    let somaRec=r2(dinheiro+banco+cred);
+    if(Math.abs(somaRec-total)>0.01){ // documentos antigos sem repartição de pagamento
+      L.push(linha('45',total,0));
+    } else {
+      if(dinheiro)L.push(linha('45',dinheiro,0)); if(banco)L.push(linha('43',banco,0)); if(cred)L.push(linha('31',cred,0));
+    }
+    L.push(linha('71',0,base)); if(iva)L.push(linha('34',0,iva));
+    const custo=r2(v.custoMercadoria!=null?v.custoMercadoria:Math.max(0,total-(Number(v.lucro)||0)-0)*0);
+    if(custo){L.push(linha('61',custo,0));L.push(linha('26',0,custo));}
+    return L;
+  }
+  const inverter=L=>L.map(x=>({conta:x.conta,deb:x.cred,cred:x.deb}));
+
+  function construir(DBx){
+    const E=[]; const vendas=DBx.vendas||[]; const porDoc=new Map(vendas.map(v=>[v.docNum,v]));
+    for(const v of vendas){
+      const doc=v.docNum||`${v.tipodoc||'TV'} ${v.id}`; const data=isoDia(v.dataISO)||isoDia(v.data);
+      if(v.tipodoc==='NC'){
+        const o=porDoc.get(v.docOrigem);
+        const L=o?inverter(lancamentoVenda(o)):inverter(lancamentoVenda({...v,total:-v.total,baseIva:-(v.baseIva||0),custoMercadoria:-(v.custoMercadoria||0),pagDinheiro:-v.total}));
+        E.push({id:'NC:'+v.id,data,origem:'Nota de Crédito',doc:doc,descricao:`Anula ${v.docOrigem||''} — ${v.motivoAnulacao||''}`.trim(),linhas:L});
+      } else {
+        E.push({id:'V:'+v.id,data,origem:'Venda',doc:doc,descricao:`${v.clienteNome||'Consumidor Final'}`,linhas:lancamentoVenda(v)});
+      }
+    }
+    const forn=new Map((DBx.fornecedores||[]).map(f=>[String(f.id),f.nome]));
+    for(const c of (DBx.comprasForn||[])){
+      const total=r2(c.total), data=isoDia(c.dataISO)||isoDia(c.data), nome=forn.get(String(c.fornId))||'Fornecedor', doc=c.ref||('Compra '+String(c.id).slice(0,8));
+      E.push({id:'C:'+c.id,data,origem:'Compra',doc,descricao:nome,linhas:[linha('26',total,0),linha('32',0,total)]});
+      (c.pagamentos||[]).forEach((p,i)=>{const val=r2(p.valor);if(!val)return;
+        E.push({id:`PF:${c.id}:${i}`,data:isoDia(p.data)||data,origem:'Pagamento a fornecedor',doc,descricao:nome,linhas:[linha('32',val,0),linha(metodoConta(p.metodo),0,val)]});});
+    }
+    const cx=DBx.caixa&&DBx.caixa.movimentos||[];
+    for(const m of cx){ if(!/^REC-/.test(String(m.docNum||'')))continue; const val=r2(m.valor);
+      E.push({id:'RC:'+m.id,data:isoDia(m.id)||isoDia(new Date().toISOString()),origem:'Recebimento de cliente',doc:m.docNum,descricao:m.cliente||'',linhas:[linha('45',val,0),linha('31',0,val)]}); }
+    E.sort((a,b)=>String(a.data).localeCompare(String(b.data)));
+    return E;
+  }
+  function filtrar(E,de,ate){return E.filter(e=>e.data&&(!de||e.data>=de)&&(!ate||e.data<=ate));}
+  function balancete(E){
+    const m=new Map();
+    for(const e of E)for(const l of e.linhas){const o=m.get(l.conta)||{conta:l.conta,deb:0,cred:0};o.deb=r2(o.deb+l.deb);o.cred=r2(o.cred+l.cred);m.set(l.conta,o);}
+    const rows=[...m.values()].sort((a,b)=>a.conta.localeCompare(b.conta)).map(o=>({...o,nome:NOME[o.conta]||o.conta,sd:r2(Math.max(0,o.deb-o.cred)),sc:r2(Math.max(0,o.cred-o.deb))}));
+    const t=rows.reduce((a,o)=>({deb:r2(a.deb+o.deb),cred:r2(a.cred+o.cred),sd:r2(a.sd+o.sd),sc:r2(a.sc+o.sc)}),{deb:0,cred:0,sd:0,sc:0});
+    return {rows,total:t,equilibrado:Math.abs(t.deb-t.cred)<0.005};
+  }
+  function verificar(E){ // cada lançamento tem de ter débitos = créditos
+    return E.filter(e=>Math.abs(e.linhas.reduce((a,l)=>a+l.deb-l.cred,0))>0.005).map(e=>e.id);
+  }
+  window.WetoSoftAccounting={PLANO,construir,filtrar,balancete,verificar,lancamentoVenda};
+
+  /* ---------- UI ---------- */
+  const fmt=n=>(typeof kz==='function'?kz(n):String(n));
+  const el=id=>document.getElementById(id);
+  const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let tab='balancete';
+  window.mudarTabContab=function(b){tab=b.dataset.ct;document.querySelectorAll('[data-ct]').forEach(x=>x.classList.toggle('active',x===b));renderContabilidade();};
+  window.renderContabilidade=function(){
+    const box=el('contab-corpo'); if(!box)return;
+    const hoje=new Date(), pad=n=>String(n).padStart(2,'0');
+    if(!el('ct-de').value)el('ct-de').value=`${hoje.getFullYear()}-${pad(hoje.getMonth()+1)}-01`;
+    if(!el('ct-ate').value)el('ct-ate').value=`${hoje.getFullYear()}-${pad(hoje.getMonth()+1)}-${pad(hoje.getDate())}`;
+    const todos=construir(DB), E=filtrar(todos,el('ct-de').value,el('ct-ate').value), erros=verificar(todos);
+    let h='';
+    if(erros.length)h+=`<div class="fb err" style="margin-bottom:10px">⚠️ ${erros.length} lançamento(s) desequilibrado(s): ${esc(erros.slice(0,5).join(', '))}</div>`;
+    const bal=balancete(E);
+    if(tab==='balancete'){
+      h+=`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Conta</th><th>Designação</th><th style="text-align:right">Débito</th><th style="text-align:right">Crédito</th><th style="text-align:right">Saldo devedor</th><th style="text-align:right">Saldo credor</th></tr></thead><tbody>`+
+        (bal.rows.length?bal.rows.map(r=>`<tr><td>${r.conta}</td><td>${esc(r.nome)}</td><td style="text-align:right">${fmt(r.deb)}</td><td style="text-align:right">${fmt(r.cred)}</td><td style="text-align:right">${r.sd?fmt(r.sd):'—'}</td><td style="text-align:right">${r.sc?fmt(r.sc):'—'}</td></tr>`).join(''):`<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:20px">Sem movimentos neste período.</td></tr>`)+
+        `</tbody><tfoot><tr style="font-weight:700"><td colspan="2">Total</td><td style="text-align:right">${fmt(bal.total.deb)}</td><td style="text-align:right">${fmt(bal.total.cred)}</td><td style="text-align:right">${fmt(bal.total.sd)}</td><td style="text-align:right">${fmt(bal.total.sc)}</td></tr></tfoot></table></div>`;
+      const get=c=>bal.rows.find(r=>r.conta===c)||{deb:0,cred:0};
+      const vendas=r2(get('71').cred-get('71').deb), custo=r2(get('61').deb-get('61').cred), ivaL=r2(get('34').cred-get('34').deb);
+      h+=`<div class="fb ${bal.equilibrado?'ok':'err'}" style="margin-top:12px"><strong>${bal.equilibrado?'Balancete equilibrado ✓':'Balancete desequilibrado ✗'}</strong><dl><dt>Vendas (líquidas)</dt><dd>${fmt(vendas)}</dd><dt>Custo das mercadorias vendidas</dt><dd>${fmt(custo)}</dd><dt>Resultado bruto</dt><dd>${fmt(r2(vendas-custo))}</dd><dt>IVA liquidado no período</dt><dd>${fmt(ivaL)}</dd></dl></div>`;
+    } else {
+      h+=`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Data</th><th>Documento</th><th>Origem</th><th>Conta</th><th style="text-align:right">Débito</th><th style="text-align:right">Crédito</th></tr></thead><tbody>`+
+        (E.length?E.map(e=>e.linhas.map((l,i)=>`<tr>${i===0?`<td rowspan="${e.linhas.length}">${esc(e.data)}</td><td rowspan="${e.linhas.length}">${esc(e.doc)}<div style="font-size:11px;color:var(--text3)">${esc(e.descricao)}</div></td><td rowspan="${e.linhas.length}">${esc(e.origem)}</td>`:''}<td>${l.conta} — ${esc(NOME[l.conta]||'')}</td><td style="text-align:right">${l.deb?fmt(l.deb):''}</td><td style="text-align:right">${l.cred?fmt(l.cred):''}</td></tr>`).join('')).join(''):`<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:20px">Sem lançamentos neste período.</td></tr>`)+`</tbody></table></div>`;
+    }
+    box.innerHTML=h;
+  };
+  window.exportarContabCSV=function(){
+    const E=filtrar(construir(DB),el('ct-de').value,el('ct-ate').value);
+    const rows=[['Data','Documento','Origem','Conta','Designação','Débito','Crédito']];
+    E.forEach(e=>e.linhas.forEach(l=>rows.push([e.data,e.doc,e.origem,l.conta,NOME[l.conta]||'',l.deb,l.cred])));
+    const csv='\ufeff'+rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(';')).join('\r\n');
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=`diario-${el('ct-de').value}_${el('ct-ate').value}.csv`;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
+  };
+})();
+</script>
 </body>
 </html>
