@@ -3732,14 +3732,18 @@ tr:hover td{background:var(--bg3)}
 <div style="display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap">
 <button class="cfg-tab active" data-ct="balancete" onclick="mudarTabContab(this)">⚖️ Balancete</button>
 <button class="cfg-tab" data-ct="diario" onclick="mudarTabContab(this)">📒 Diário</button>
+<button class="cfg-tab" data-ct="razao" onclick="mudarTabContab(this)">📑 Razão</button>
+<button class="cfg-tab" data-ct="resultados" onclick="mudarTabContab(this)">📈 Resultados</button>
+<button class="cfg-tab" data-ct="iva" onclick="mudarTabContab(this)">🧾 IVA mensal</button>
 </div>
 <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:14px">
 <div class="field"><label>De</label><input type="date" id="ct-de" onchange="renderContabilidade()"></div>
 <div class="field"><label>Até</label><input type="date" id="ct-ate" onchange="renderContabilidade()"></div>
+<div class="field" id="ct-conta-wrap" style="display:none"><label>Conta</label><select id="ct-conta" onchange="renderContabilidade()"></select></div>
 <button class="btn-sm" onclick="exportarContabCSV()" style="padding:9px 14px">⬇️ Exportar CSV</button>
 </div>
 <div id="contab-corpo"></div>
-<div class="fb" style="margin-top:14px;font-size:12px">Plano de contas proposto — valide-o com o seu contabilista. Ajustes manuais de stock e o fundo inicial da caixa ainda não geram lançamentos.</div>
+<div class="fb" style="margin-top:14px;font-size:12px">Plano de contas proposto — valide-o com o seu contabilista. Ajustes manuais de stock, o fundo inicial da caixa e o reembolso em anulações ainda não geram lançamentos. O IVA das compras só existe nas compras registadas a partir desta versão.</div>
 </div>
 <div class="screen" id="screen-agt">
 <div class="stitle">AGT — Integração Fiscal</div>
@@ -3986,6 +3990,13 @@ tr:hover td{background:var(--bg3)}
 <option value="prazo">A prazo (criar conta a pagar)</option>
 <option value="dinheiro">Dinheiro (pago na hora)</option>
 <option value="transferencia">Transferência (pago na hora)</option>
+</select>
+</div>
+<div class="mfg"><label>IVA incluído nos preços</label>
+<select id="c-iva" style="width:100%;padding:9px 10px;background:var(--bg3);border:1.5px solid var(--border);border-radius:var(--radius-sm);color:var(--text);font-size:13px">
+<option value="0">Sem IVA (0%)</option>
+<option value="14">IVA normal (14%)</option>
+<option value="5">IVA reduzido (5%)</option>
 </select>
 </div>
 </div>
@@ -5677,6 +5688,7 @@ function abrirModalCompra() {
   document.getElementById('c-venc').value = '';
   document.getElementById('c-ref').value  = '';
   document.getElementById('c-obs').value  = '';
+  { const iv=document.getElementById('c-iva'); if(iv) iv.value = (DB.perfil&&DB.perfil.ivaRegime==='NOR')?'14':(DB.perfil&&DB.perfil.ivaRegime==='RED')?'5':'0'; }
   document.getElementById('c-linhas').innerHTML = '';
   document.getElementById('c-total-display').textContent = '0 Kz';
   adicionarLinhaCompra();
@@ -5751,7 +5763,7 @@ document.getElementById('save-compra').addEventListener('click', async () => {
   const pagaHora = metodo !== 'prazo';
   const compra = {
     id, tenantId, fornId, data:new Date(`${data}T00:00:00`).toLocaleDateString('pt-AO'), dataISO:data,
-    ref, obs, linhas, total:totalCalc, pago:pagaHora?totalCalc:0, metodo,
+    ref, obs, linhas, total:totalCalc, ivaTaxa:Number(document.getElementById('c-iva')?.value)||0, pago:pagaHora?totalCalc:0, metodo,
     vencimento:!pagaHora && venc ? venc : null,
     pagamentos:pagaHora?[{data,valor:totalCalc,metodo}]:[], status:'CONFIRMADA',
     createdAt:stamp, updatedAt:stamp
@@ -11623,7 +11635,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
     {cod:'26',nome:'Mercadorias',natureza:'D'},
     {cod:'31',nome:'Clientes',natureza:'D'},
     {cod:'32',nome:'Fornecedores',natureza:'C'},
-    {cod:'34',nome:'Estado — IVA liquidado',natureza:'C'},
+    {cod:'34',nome:'Estado — IVA (liquidado / dedutível)',natureza:'C'},
     {cod:'43',nome:'Bancos (TPA e transferências)',natureza:'D'},
     {cod:'45',nome:'Caixa',natureza:'D'},
     {cod:'61',nome:'Custo das mercadorias vendidas',natureza:'D'},
@@ -11673,7 +11685,8 @@ window.WetoSoftLicenseConfig = Object.freeze({
     const forn=new Map((DBx.fornecedores||[]).map(f=>[String(f.id),f.nome]));
     for(const c of (DBx.comprasForn||[])){
       const total=r2(c.total), data=isoDia(c.dataISO)||isoDia(c.data), nome=forn.get(String(c.fornId))||'Fornecedor', doc=c.ref||('Compra '+String(c.id).slice(0,8));
-      E.push({id:'C:'+c.id,data,origem:'Compra',doc,descricao:nome,linhas:[linha('26',total,0),linha('32',0,total)]});
+      const taxa=Number(c.ivaTaxa)||0, baseC=taxa>0?r2(total/(1+taxa/100)):total, ivaC=r2(total-baseC);
+      E.push({id:'C:'+c.id,data,origem:'Compra',doc,descricao:nome,linhas:[linha('26',baseC,0)].concat(ivaC?[linha('34',ivaC,0)]:[]).concat([linha('32',0,total)])});
       (c.pagamentos||[]).forEach((p,i)=>{const val=r2(p.valor);if(!val)return;
         E.push({id:`PF:${c.id}:${i}`,data:isoDia(p.data)||data,origem:'Pagamento a fornecedor',doc,descricao:nome,linhas:[linha('32',val,0),linha(metodoConta(p.metodo),0,val)]});});
     }
@@ -11694,7 +11707,19 @@ window.WetoSoftLicenseConfig = Object.freeze({
   function verificar(E){ // cada lançamento tem de ter débitos = créditos
     return E.filter(e=>Math.abs(e.linhas.reduce((a,l)=>a+l.deb-l.cred,0))>0.005).map(e=>e.id);
   }
-  window.WetoSoftAccounting={PLANO,construir,filtrar,balancete,verificar,lancamentoVenda};
+  function razao(E,conta){
+    let saldo=0; const rows=[];
+    for(const e of E)for(const l of e.linhas){ if(l.conta!==conta)continue; saldo=r2(saldo+l.deb-l.cred); rows.push({data:e.data,doc:e.doc,origem:e.origem,descricao:e.descricao,deb:l.deb,cred:l.cred,saldo}); }
+    return rows;
+  }
+  function ivaMensal(E){
+    const m=new Map();
+    for(const e of E){ const mes=String(e.data||'').slice(0,7); if(!mes)continue;
+      for(const l of e.linhas){ if(l.conta!=='34')continue; const o=m.get(mes)||{mes,liq:0,ded:0};
+        if(e.origem==='Compra')o.ded=r2(o.ded+l.deb-l.cred); else o.liq=r2(o.liq+l.cred-l.deb); m.set(mes,o); } }
+    return [...m.values()].sort((a,b)=>a.mes.localeCompare(b.mes)).map(o=>({...o,pagar:r2(o.liq-o.ded)}));
+  }
+  window.WetoSoftAccounting={PLANO,construir,filtrar,balancete,verificar,lancamentoVenda,razao,ivaMensal};
 
   /* ---------- UI ---------- */
   const fmt=n=>(typeof kz==='function'?kz(n):String(n));
@@ -11717,19 +11742,35 @@ window.WetoSoftLicenseConfig = Object.freeze({
         `</tbody><tfoot><tr style="font-weight:700"><td colspan="2">Total</td><td style="text-align:right">${fmt(bal.total.deb)}</td><td style="text-align:right">${fmt(bal.total.cred)}</td><td style="text-align:right">${fmt(bal.total.sd)}</td><td style="text-align:right">${fmt(bal.total.sc)}</td></tr></tfoot></table></div>`;
       const get=c=>bal.rows.find(r=>r.conta===c)||{deb:0,cred:0};
       const vendas=r2(get('71').cred-get('71').deb), custo=r2(get('61').deb-get('61').cred), ivaL=r2(get('34').cred-get('34').deb);
-      h+=`<div class="fb ${bal.equilibrado?'ok':'err'}" style="margin-top:12px"><strong>${bal.equilibrado?'Balancete equilibrado ✓':'Balancete desequilibrado ✗'}</strong><dl><dt>Vendas (líquidas)</dt><dd>${fmt(vendas)}</dd><dt>Custo das mercadorias vendidas</dt><dd>${fmt(custo)}</dd><dt>Resultado bruto</dt><dd>${fmt(r2(vendas-custo))}</dd><dt>IVA liquidado no período</dt><dd>${fmt(ivaL)}</dd></dl></div>`;
+      h+=`<div class="fb ${bal.equilibrado?'ok':'err'}" style="margin-top:12px"><strong>${bal.equilibrado?'Balancete equilibrado ✓':'Balancete desequilibrado ✗'}</strong><dl><dt>Vendas (líquidas)</dt><dd>${fmt(vendas)}</dd><dt>Custo das mercadorias vendidas</dt><dd>${fmt(custo)}</dd><dt>Resultado bruto</dt><dd>${fmt(r2(vendas-custo))}</dd><dt>IVA do período (liquidado − dedutível)</dt><dd>${fmt(ivaL)}</dd></dl></div>`;
+    } else if(tab==='razao'){
+      const cs=el('ct-conta'); if(!cs.options.length){PLANO.forEach(c=>cs.add(new Option(c.cod+' — '+c.nome,c.cod)));cs.value='45';}
+      const R=razao(E,cs.value);
+      h+=`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Data</th><th>Documento</th><th>Origem</th><th style="text-align:right">Débito</th><th style="text-align:right">Crédito</th><th style="text-align:right">Saldo</th></tr></thead><tbody>`+
+        (R.length?R.map(r=>`<tr><td>${esc(r.data)}</td><td>${esc(r.doc)}<div style="font-size:11px;color:var(--text3)">${esc(r.descricao)}</div></td><td>${esc(r.origem)}</td><td style="text-align:right">${r.deb?fmt(r.deb):''}</td><td style="text-align:right">${r.cred?fmt(r.cred):''}</td><td style="text-align:right">${fmt(r.saldo)}</td></tr>`).join(''):`<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:20px">Sem movimentos nesta conta.</td></tr>`)+`</tbody></table></div>`;
+    } else if(tab==='resultados'){
+      const g=c=>bal.rows.find(r=>r.conta===c)||{deb:0,cred:0};
+      const v=r2(g('71').cred-g('71').deb), c=r2(g('61').deb-g('61').cred), rb=r2(v-c), marg=v?Math.round(rb/v*1000)/10:0;
+      h+=`<div class="tbl-wrap"><table class="tbl"><tbody><tr><td>71 — Vendas (líquidas de anulações)</td><td style="text-align:right">${fmt(v)}</td></tr><tr><td>61 — Custo das mercadorias vendidas</td><td style="text-align:right">− ${fmt(c)}</td></tr><tr style="font-weight:700"><td>Resultado bruto</td><td style="text-align:right">${fmt(rb)}</td></tr><tr><td>Margem bruta</td><td style="text-align:right">${marg}%</td></tr></tbody></table></div><div class="fb" style="margin-top:10px;font-size:12px">Só inclui vendas e custo das mercadorias: despesas gerais (rendas, salários, etc.) ainda não são registadas no sistema, por isso isto <b>não é o lucro final</b>.</div>`;
+    } else if(tab==='iva'){
+      const I=ivaMensal(filtrar(todos,'',el('ct-ate').value).filter(e=>!el('ct-de').value||e.data>=el('ct-de').value));
+      h+=`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Mês</th><th style="text-align:right">IVA liquidado (vendas)</th><th style="text-align:right">IVA dedutível (compras)</th><th style="text-align:right">A pagar ao Estado</th></tr></thead><tbody>`+
+        (I.length?I.map(o=>`<tr><td>${esc(o.mes)}</td><td style="text-align:right">${fmt(o.liq)}</td><td style="text-align:right">${fmt(o.ded)}</td><td style="text-align:right;font-weight:700">${o.pagar>=0?fmt(o.pagar):'A recuperar '+fmt(-o.pagar)}</td></tr>`).join(''):`<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:20px">Sem IVA neste período (regime não sujeito, ou sem movimentos).</td></tr>`)+`</tbody></table></div>`;
     } else {
       h+=`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Data</th><th>Documento</th><th>Origem</th><th>Conta</th><th style="text-align:right">Débito</th><th style="text-align:right">Crédito</th></tr></thead><tbody>`+
         (E.length?E.map(e=>e.linhas.map((l,i)=>`<tr>${i===0?`<td rowspan="${e.linhas.length}">${esc(e.data)}</td><td rowspan="${e.linhas.length}">${esc(e.doc)}<div style="font-size:11px;color:var(--text3)">${esc(e.descricao)}</div></td><td rowspan="${e.linhas.length}">${esc(e.origem)}</td>`:''}<td>${l.conta} — ${esc(NOME[l.conta]||'')}</td><td style="text-align:right">${l.deb?fmt(l.deb):''}</td><td style="text-align:right">${l.cred?fmt(l.cred):''}</td></tr>`).join('')).join(''):`<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:20px">Sem lançamentos neste período.</td></tr>`)+`</tbody></table></div>`;
     }
     box.innerHTML=h;
+    el('ct-conta-wrap').style.display=tab==='razao'?'':'none';
   };
   window.exportarContabCSV=function(){
-    const E=filtrar(construir(DB),el('ct-de').value,el('ct-ate').value);
-    const rows=[['Data','Documento','Origem','Conta','Designação','Débito','Crédito']];
-    E.forEach(e=>e.linhas.forEach(l=>rows.push([e.data,e.doc,e.origem,l.conta,NOME[l.conta]||'',l.deb,l.cred])));
+    const todos=construir(DB), E=filtrar(todos,el('ct-de').value,el('ct-ate').value); let rows,nome=tab;
+    if(tab==='balancete'){const b=balancete(E);rows=[['Conta','Designação','Débito','Crédito','Saldo devedor','Saldo credor']].concat(b.rows.map(r=>[r.conta,r.nome,r.deb,r.cred,r.sd,r.sc]),[['','Total',b.total.deb,b.total.cred,b.total.sd,b.total.sc]]);}
+    else if(tab==='razao'){const c=el('ct-conta').value;nome='razao-'+c;rows=[['Data','Documento','Origem','Descrição','Débito','Crédito','Saldo']].concat(razao(E,c).map(r=>[r.data,r.doc,r.origem,r.descricao,r.deb,r.cred,r.saldo]));}
+    else if(tab==='iva'){rows=[['Mês','IVA liquidado','IVA dedutível','A pagar']].concat(ivaMensal(filtrar(todos,'',el('ct-ate').value)).map(o=>[o.mes,o.liq,o.ded,o.pagar]));}
+    else {nome='diario';rows=[['Data','Documento','Origem','Conta','Designação','Débito','Crédito']];E.forEach(e=>e.linhas.forEach(l=>rows.push([e.data,e.doc,e.origem,l.conta,NOME[l.conta]||'',l.deb,l.cred])));}
     const csv='\ufeff'+rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(';')).join('\r\n');
-    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=`diario-${el('ct-de').value}_${el('ct-ate').value}.csv`;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=`${nome}-${el('ct-de').value}_${el('ct-ate').value}.csv`;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
   };
 })();
 </script>
