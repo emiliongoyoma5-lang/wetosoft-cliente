@@ -3268,11 +3268,15 @@ tr:hover td{background:var(--bg3)}
 <div class="mfg">
 <label>Regime de IVA <span style="color:#E53935">*</span></label>
 <select id="pf-iva-regime">
-<option value="NS">Não Sujeito / Exclusão</option>
+<option value="NS">Não Sujeito a IVA</option>
+<option value="EXC">Regime de Exclusão (&lt; 25 M Kz)</option>
 <option value="ISE">Isento de IVA</option>
-<option value="NOR">IVA Normal (14%)</option>
+<option value="SIM">IVA Simplificado (7%)</option>
 <option value="RED">IVA Reduzido (5%)</option>
+<option value="NOR">IVA Normal (14%)</option>
 </select>
+<input id="pf-motivo-isencao" list="dl-motivos-isencao" placeholder="Motivo de isenção (obrigatório se Isento)" style="margin-top:6px" type="text"/>
+<datalist id="dl-motivos-isencao"></datalist>
 </div>
 </div>
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
@@ -3554,7 +3558,9 @@ tr:hover td{background:var(--bg3)}
 <label>Regime de IVA</label>
 <select id="cfg-iva-regime" onchange="guardarCfgFiscal()">
 <option value="NS">Não Sujeito a IVA</option>
+<option value="EXC">Regime de Exclusão</option>
 <option value="ISE">Isento de IVA</option>
+<option value="SIM">Simplificado — 7%</option>
 <option value="RED">Reduzido — 5%</option>
 <option value="NOR">Normal — 14%</option>
 </select>
@@ -3741,6 +3747,8 @@ tr:hover td{background:var(--bg3)}
 <div class="field"><label>Até</label><input type="date" id="ct-ate" onchange="renderContabilidade()"></div>
 <div class="field" id="ct-conta-wrap" style="display:none"><label>Conta</label><select id="ct-conta" onchange="renderContabilidade()"></select></div>
 <button class="btn-sm" onclick="exportarContabCSV()" style="padding:9px 14px">⬇️ Exportar CSV</button>
+<button class="btn-sm" onclick="exportarSAFT()" style="padding:9px 14px">📄 SAF-T (AO) — rascunho</button>
+<button class="btn-sm" onclick="exportarInventario()" style="padding:9px 14px">📦 Inventário</button>
 </div>
 <div id="contab-corpo"></div>
 <div class="fb" style="margin-top:14px;font-size:12px">Plano de contas proposto — valide-o com o seu contabilista. Ajustes manuais de stock, o fundo inicial da caixa e o reembolso em anulações ainda não geram lançamentos. O IVA das compras só existe nas compras registadas a partir desta versão.</div>
@@ -4260,6 +4268,35 @@ const IC_SUN=`<svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:curren
 const IC_MOON=`<svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:currentColor"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z"/></svg>`;
 const ICO_DEL=`<svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:#E53935"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>`;
 
+/* escape de HTML para dados do utilizador inseridos em innerHTML */
+function escH(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+window.escH=escH;
+
+/* ── REGIMES DE IVA (fonte única) ───────────────────────── */
+/* Taxas: Código do IVA (Lei 14/23; Lei 14/25). Confirmar com o contabilista antes de uso fiscal real. */
+const IVA_REGIMES = {
+  NS: {rate:0,    label:'Não Sujeito a IVA',        short:'Não Sujeito'},
+  EXC:{rate:0,    label:'Regime de Exclusão',       short:'Regime de Exclusão'},
+  ISE:{rate:0,    label:'Isento de IVA',            short:'Isento'},
+  SIM:{rate:0.07, label:'IVA Simplificado (7%)',    short:'IVA 7%'},
+  RED:{rate:0.05, label:'IVA Reduzido (5%)',        short:'IVA 5%'},
+  NOR:{rate:0.14, label:'IVA Normal (14%)',         short:'IVA 14%'}
+};
+window.IVA_REGIMES = IVA_REGIMES;
+const MOTIVOS_ISENCAO = [
+  'Isento nos termos do art. 12.º do Código do IVA',
+  'Isento — medicamentos e equipamentos médicos',
+  'Isento — livros',
+  'Isento — serviços de educação',
+  'Isento — serviços de saúde',
+  'Isento — exportação'
+];
+function ivaTaxa(regime){ const r=IVA_REGIMES[regime]; return r?r.rate:0; }
+function ivaRotulo(regime, motivo){
+  const r=IVA_REGIMES[regime]||IVA_REGIMES.NS;
+  return (regime==='ISE' && motivo) ? r.label+' — '+motivo : r.label;
+}
+
 /* ── PERSISTÊNCIA ───────────────────────────────────────── */
 const DEFAULTS={
   utilizadores:[],
@@ -4437,18 +4474,9 @@ async function processarFilaSync() {
   for (const item of q) {
     try {
       if (item.tipo === 'agt_submeter') {
-        /* Tentar submeter documento à AGT */
-        const cfg = typeof getABConfig === 'function' ? getABConfig() : null;
-        if (cfg && cfg.activo && cfg.token) {
-          await submeterDocumentoAGT(item.payload);
-          SyncQueue.remove(item.id);
-          SyncQueue.log(`✅ Documento ${item.payload.docNum} submetido à AGT`, 'sucesso');
-          sucesso++;
-        } else {
-          /* AGT não configurada — remover da fila */
-          SyncQueue.remove(item.id);
-          sucesso++;
-        }
+        /* A submissão à AGT é feita a partir dos documentos (agtStatus='pendente') no ecrã AGT.
+           Nunca descartar o item: os documentos continuam pendentes até serem submetidos. */
+        continue;
       } else {
         /* Tipo desconhecido — remover */
         SyncQueue.remove(item.id);
@@ -4458,9 +4486,8 @@ async function processarFilaSync() {
       item.tentativas = (item.tentativas || 0) + 1;
       SyncQueue.log(`❌ Erro ao sincronizar ${item.tipo}: ${e.message}`, 'erro');
       if (item.tentativas >= 3) {
-        /* Desistir após 3 tentativas */
-        SyncQueue.remove(item.id);
-        SyncQueue.log(`⚠️ Item abandonado após 3 tentativas: ${item.tipo}`, 'aviso');
+        /* Não descartar: manter na fila para análise manual */
+        SyncQueue.log(`⚠️ Item com 3 falhas mantido na fila: ${item.tipo}`, 'aviso');
       }
     }
   }
@@ -5246,7 +5273,7 @@ function populateFornSelect(){
   if(!sel)return;
   const cur=sel.value;
   sel.innerHTML='<option value="">Sem fornecedor</option>';
-  DB.fornecedores.filter(f=>f.activo!==false).forEach(f=>sel.innerHTML+=`<option value="${f.id}">${f.nome}</option>`);
+  DB.fornecedores.filter(f=>f.activo!==false).forEach(f=>sel.innerHTML+=`<option value="${f.id}">${escH(f.nome)}</option>`);
   sel.value=cur;
 }
 function renderProds(){
@@ -5267,7 +5294,7 @@ function renderProds(){
     const stockCor   = p.stock === 0 ? '#E53935' : stockBaixo ? '#F57F17' : '#2E7D32';
     return `<tr>
       <td style="font-family:var(--font-mono);font-size:11px;color:var(--text3)">${p.cod||'—'}</td>
-      <td><strong>${p.nome}</strong>${p.cat?`<div style="font-size:11px;color:var(--text3)">${p.cat}</div>`:''}</td>
+      <td><strong>${escH(p.nome)}</strong>${p.cat?`<div style="font-size:11px;color:var(--text3)">${escH(p.cat)}</div>`:''}</td>
       <td style="font-family:var(--font-mono)">${kz(p.preco)}</td>
       <td style="font-family:var(--font-mono);color:var(--text3)">${p.compra?kz(p.compra):'—'}</td>
       <td>
@@ -5362,11 +5389,11 @@ function mostrarAvisoDuplicado(p) {
   if (!aviso || !info) return;
   const stockQty = parseInt(document.getElementById('p-stock')?.value) || 0;
   info.innerHTML =
-    `<strong>${p.nome}</strong><br>` +
+    `<strong>${escH(p.nome)}</strong><br>` +
     `Stock actual: <strong>${p.stock} un.</strong>` +
     (stockQty > 0 ? ` → após entrada: <strong style="color:#2E7D32">${p.stock + stockQty} un.</strong>` : '') +
     `<br>Preço venda: ${kz(p.preco)}` +
-    (p.cod ? ` | Código: ${p.cod}` : '');
+    (p.cod ? ` | Código: ${escH(p.cod)}` : '');
   aviso.style.display = 'block';
   // Ocultar o botão Guardar normal para evitar criar duplicado acidentalmente
   const btnGuardar = document.getElementById('save-prod');
@@ -5580,7 +5607,7 @@ function renderForns() {
     const divida    = compras.reduce((a, c) => a + Math.max(0, c.total - (c.pago || 0)), 0);
     return `<tr>
       <td>
-        <div style="font-weight:700">${f.nome}</div>
+        <div style="font-weight:700">${escH(f.nome)}</div>
         <div style="font-size:11px;color:var(--text3)">${f.tel}</div>
       </td>
       <td>${f.email || '—'}</td>
@@ -5682,7 +5709,7 @@ function abrirModalCompra() {
   // Popular select fornecedor
   const sel = document.getElementById('c-forn-id');
   sel.innerHTML = '<option value="">Seleccionar fornecedor...</option>' +
-    DB.fornecedores.map(f => `<option value="${f.id}">${f.nome}</option>`).join('');
+    DB.fornecedores.map(f => `<option value="${f.id}">${escH(f.nome)}</option>`).join('');
   // Data de hoje
   document.getElementById('c-data').value = new Date().toISOString().split('T')[0];
   document.getElementById('c-venc').value = '';
@@ -5703,7 +5730,7 @@ function adicionarLinhaCompra() {
   div.innerHTML = `
     <select onchange="calcTotalCompra()">
       <option value="">Produto...</option>
-      ${DB.produtos.map(p => `<option value="${p.id}" data-compra="${p.compra||0}">${p.nome}</option>`).join('')}
+      ${DB.produtos.map(p => `<option value="${p.id}" data-compra="${p.compra||0}">${escH(p.nome)}</option>`).join('')}
     </select>
     <input type="number" min="1" value="1" placeholder="Qtd" oninput="calcTotalCompra()"/>
     <input type="number" min="0" placeholder="Preço unit." oninput="calcTotalCompra()"/>
@@ -5878,7 +5905,7 @@ function abrirHistorialForn(fornId) {
   document.getElementById('hforn-prods').innerHTML = prods.length
     ? prods.map(([nome, qtd]) => `
         <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
-          <span>${nome}</span>
+          <span>${escH(nome)}</span>
           <span style="font-family:var(--font-mono);font-weight:700">${qtd} un.</span>
         </div>`).join('')
     : '<div style="padding:10px 0;font-size:12px;color:var(--text3)">Sem produtos</div>';
@@ -5958,7 +5985,7 @@ function verProdutosForn(fornId) {
   const tb = document.getElementById('forn-prod-tb');
   tb.innerHTML = prods.map(p => `<tr>
     <td style="font-family:var(--font-mono);font-size:12px">${p.cod || '—'}</td>
-    <td>${p.nome}</td>
+    <td>${escH(p.nome)}</td>
     <td><span class="badge bb">${p.cat}</span></td>
     <td>${p.compra ? kz(p.compra) : '—'}</td>
     <td><strong>${kz(p.preco)}</strong></td>
@@ -5986,7 +6013,7 @@ function pesquisar(){
   res.style.display='block';
   res.innerHTML=found.length
     ?found.map(p=>`<div class="sri" onclick=\"addCart('${p.id}')\">
-        <div><div class="srnm">${p.nome}</div><div class="srinfo">${p.cat} · Stock: ${p.stock}</div></div>
+        <div><div class="srnm">${escH(p.nome)}</div><div class="srinfo">${escH(p.cat)} · Stock: ${p.stock}</div></div>
         <span class="srprc">${kz(p.preco)}</span></div>`).join('')
     :`<div style="padding:12px;font-size:13px;color:var(--text3)">Produto não encontrado</div>`;
 }
@@ -6012,7 +6039,7 @@ function renderCart(){
   const moedaActiva = (getCfgDocs ? getCfgDocs().moeda : null) || 'Kz';
   el.innerHTML=carrinho.map((c,i)=>`
     <div class="ci">
-      <div style="flex:1"><div style="font-size:13px;font-weight:600">${c.nome}</div><div style="font-size:11px;color:var(--text3)">${fmt(c.preco)} × ${c.qty}</div></div>
+      <div style="flex:1"><div style="font-size:13px;font-weight:600">${escH(c.nome)}</div><div style="font-size:11px;color:var(--text3)">${fmt(c.preco)} × ${c.qty}</div></div>
       <div style="text-align:right;min-width:76px">
         <strong style="font-family:var(--font-mono);color:var(--blue);font-size:13px;display:block">${fmt(c.preco*c.qty)}</strong>
         ${moedaActiva!=='Kz'?`<span style="font-size:10px;color:var(--text3)">${kz(c.preco*c.qty)}</span>`:''}
@@ -6084,8 +6111,8 @@ document.getElementById('save-venda').addEventListener('click-interno',async ()=
   const docNum = formatarNumeroDoc(tipodoc, serie.ano, serie.num);
   const agora = new Date();
   const ivaRegime = DB.perfil.ivaRegime || 'NS';
-  const ivaRates  = { NOR: 0.14, RED: 0.05, ISE: 0, NS: 0 };
-  const ivaRate   = ivaRates[ivaRegime] || 0;
+  const ivaRate   = ivaTaxa(ivaRegime);
+  const motivoIsencao = ivaRegime==='ISE' ? (DB.perfil.motivoIsencao||'') : '';
   const baseIva   = ivaRate > 0 ? Math.round(total / (1 + ivaRate) * 100) / 100 : total;
   const ivaValor  = Math.round((total - baseIva) * 100) / 100;
   const tenantId = (window.WetoSoft?.Tenant?.current?.()?.id) || localStorage.getItem('ws-tenant-id') || 'default-tenant';
@@ -6097,7 +6124,7 @@ document.getElementById('save-venda').addEventListener('click-interno',async ()=
     dataISO:agora.toISOString(), createdAt:agora.toISOString(), updatedAt:agora.toISOString(),
     itens:carrinho.map(c=>({id:c.id,nome:c.nome,qty:Number(c.qty),preco:Number(c.preco)})), total, lucro, custoMercadoria,
     clienteId, clienteNif, clienteNome,
-    ivaRegime, ivaRate, baseIva, ivaValor,
+    ivaRegime, ivaRate, baseIva, ivaValor, motivoIsencao,
     pagDinheiro:dinheiro, pagTPA:tpa, pagTransferencia:transferencia, pagCredito:credito, troco,
     agtStatus:'pendente', submissionGUID:null, agtResultCode:null, hash:null
   };
@@ -6301,6 +6328,7 @@ async function confirmarNotaCredito(){
     clienteNome: v.clienteNome||'Consumidor Final',
     ivaRegime: v.ivaRegime||'NS',
     ivaRate: v.ivaRate||0,
+    motivoIsencao: v.motivoIsencao||'',
     baseIva: -(v.baseIva||v.total),
     ivaValor: -(v.ivaValor||0),
     docOrigem: v.docNum || `${v.tipodoc||'TV'} ${String(v.id).padStart(3,'0')}`,
@@ -6337,7 +6365,7 @@ function renderStock(){
     const min=p.stockMin||5;
     const[cls,lbl]=p.stock===0?['br','Esgotado']:p.stock<=min?['by','Baixo']:['bg','Normal'];
     const alerta=p.stock<=min&&p.stock>0?` <span style="font-size:10px;color:#F9A825">⚠ mín:${min}</span>`:'';
-    return`<tr><td>${p.nome}${alerta}</td><td><span class="badge bb">${p.cat}</span></td><td style="font-family:var(--font-mono);font-weight:700;color:${p.stock===0?'#E53935':p.stock<=min?'#F9A825':'inherit'}">${p.stock}</td><td><span class="badge ${cls}">${lbl}</span></td></tr>`;
+    return`<tr><td>${escH(p.nome)}${alerta}</td><td><span class="badge bb">${escH(p.cat)}</span></td><td style="font-family:var(--font-mono);font-weight:700;color:${p.stock===0?'#E53935':p.stock<=min?'#F9A825':'inherit'}">${p.stock}</td><td><span class="badge ${cls}">${lbl}</span></td></tr>`;
   }).join('');
 }
 
@@ -6398,7 +6426,7 @@ function renderRelTopProdutos(vendas){
   const tb=document.getElementById('rel-top-tb');
   if(!top.length){tb.innerHTML=`<tr><td colspan="3"><div class="empty" style="padding:20px"><p>Sem dados</p></div></td></tr>`;return;}
   tb.innerHTML=top.map(([nome,d])=>`<tr>
-    <td style="font-size:12px">${nome}</td>
+    <td style="font-size:12px">${escH(nome)}</td>
     <td style="font-family:var(--font-mono);font-weight:700">${d.qty}</td>
     <td style="font-size:12px"><strong>${kz(d.receita)}</strong></td>
   </tr>`).join('');
@@ -6411,7 +6439,7 @@ function renderRelStockCritico(){
   tb.innerHTML=criticos.map(p=>{
     const cls=p.stock===0?'br':p.stock<3?'br':'by';
     return`<tr>
-      <td style="font-size:12px">${p.nome}</td>
+      <td style="font-size:12px">${escH(p.nome)}</td>
       <td><span class="badge ${cls}">${p.stock===0?'Esgotado':p.stock}</span></td>
     </tr>`;
   }).join('');
@@ -6506,7 +6534,7 @@ function exportarPDF(){
   </tbody></table>
   <h2>⚠️ Stock Crítico</h2>
   <table><thead><tr><th>Produto</th><th>Categoria</th><th>Stock</th><th>Estado</th></tr></thead><tbody>
-  ${criticos.length?criticos.map(p=>`<tr><td>${p.nome}</td><td>${p.cat}</td><td>${p.stock}</td><td>${p.stock===0?'<span class="badge-r">Esgotado</span>':'<span class="badge-y">Baixo</span>'}</td></tr>`).join(''):'<tr><td colspan="4" style="text-align:center;color:#A0AAB8">Nenhum produto em estado crítico</td></tr>'}
+  ${criticos.length?criticos.map(p=>`<tr><td>${escH(p.nome)}</td><td>${escH(p.cat)}</td><td>${p.stock}</td><td>${p.stock===0?'<span class="badge-r">Esgotado</span>':'<span class="badge-y">Baixo</span>'}</td></tr>`).join(''):'<tr><td colspan="4" style="text-align:center;color:#A0AAB8">Nenhum produto em estado crítico</td></tr>'}
   </tbody></table>
   <div class="footer">WetoSoft v3 &nbsp;·&nbsp; Desenvolvido em Angola</div>
 
@@ -6654,7 +6682,7 @@ function exportarRelatorioPDF(tipo) {
         <td style="font-family:monospace">${v.docNum||v.id}</td>
         <td>${v.data}</td>
         <td>${v.clienteNome||'Consumidor Final'}</td>
-        <td style="font-size:11px">${v.itens.map(i=>`${i.qty}× ${i.nome}`).join(', ')}</td>
+        <td style="font-size:11px">${v.itens.map(i=>`${i.qty}× ${escH(i.nome)}`).join(', ')}</td>
         <td style="font-family:monospace;font-weight:700">${kz(v.total)}</td>
         <td>${v.status==='A'?'<span style="color:#E53935">Anulado</span>':'Concluído'}</td>
       </tr>`).join('')}
@@ -6676,7 +6704,7 @@ function exportarRelatorioPDF(tipo) {
       <table><thead><tr><th>Código</th><th>Nome</th><th>Categoria</th><th>Stock</th><th>P. Compra</th><th>P. Venda</th><th>Valor</th><th>Estado</th></tr></thead><tbody>
       ${[...DB.produtos].sort((a,b)=>a.stock-b.stock).map(p=>`<tr>
         <td style="font-family:monospace;font-size:11px">${p.cod||'—'}</td>
-        <td>${p.nome}</td><td>${p.cat||'—'}</td>
+        <td>${escH(p.nome)}</td><td>${p.cat||'—'}</td>
         <td style="font-family:monospace;font-weight:700;color:${p.stock===0?'#E53935':p.stock<=(p.stockMin||5)?'#F57F17':'inherit'}">${p.stock}</td>
         <td>${kz(p.compra||0)}</td><td>${kz(p.preco)}</td>
         <td style="font-family:monospace">${kz((p.compra||0)*p.stock)}</td>
@@ -6788,6 +6816,8 @@ function carregarPerfil(){
   document.getElementById('pf-email').value=p.email||'';
   document.getElementById('pf-tipodoc').value=p.tipodoc||'TV';
   document.getElementById('pf-iva-regime').value=p.ivaRegime||'NS';
+  { const dl=document.getElementById('dl-motivos-isencao'); if(dl&&!dl.children.length) dl.innerHTML=MOTIVOS_ISENCAO.map(m=>'<option value="'+m+'">').join('');
+    const mi=document.getElementById('pf-motivo-isencao'); if(mi) mi.value=p.motivoIsencao||''; }
   document.getElementById('pf-cae').value=p.cae||'';
   document.getElementById('pf-cert-agt').value=p.certAgt||'';
   document.getElementById('pf-pais').value=p.pais||'AO';
@@ -6817,6 +6847,8 @@ async function salvarPerfil(){
   DB.perfil.email  = document.getElementById('pf-email').value.trim();
   DB.perfil.tipodoc   = document.getElementById('pf-tipodoc').value;
   DB.perfil.ivaRegime = document.getElementById('pf-iva-regime').value;
+  DB.perfil.motivoIsencao = (document.getElementById('pf-motivo-isencao')?.value||'').trim();
+  if(DB.perfil.ivaRegime==='ISE' && !DB.perfil.motivoIsencao){ alert('Indique o motivo de isenção de IVA.'); return; }
   DB.perfil.cae    = document.getElementById('pf-cae').value.trim();
   DB.perfil.certAgt = document.getElementById('pf-cert-agt').value.trim();
   DB.perfil.pais = document.getElementById('pf-pais').value.trim()||'AO';
@@ -6882,7 +6914,7 @@ function mostrarRecibo(v){
   document.getElementById('rb-itens').innerHTML=v.itens.map(i=>
     `<div style="margin:4px 0;font-size:11px">
       <div style="display:flex;justify-content:space-between">
-        <span>${i.nome}</span>
+        <span>${escH(i.nome)}</span>
         <span style="font-family:var(--font-mono)">${kz(i.preco*i.qty)}</span>
       </div>
       <div style="color:var(--text3);font-size:10px">${i.qty} × ${kz(i.preco)}</div>
@@ -6891,7 +6923,7 @@ function mostrarRecibo(v){
 
   // discriminação fiscal
   const ivaRegime = v.ivaRegime || p.ivaRegime || 'NS';
-  const regimeLabel = {NOR:'IVA Normal (14%)',RED:'IVA Reduzido (5%)',ISE:'Isento de IVA',NS:'Não Sujeito a IVA'};
+  const regimeLabel = Object.fromEntries(Object.keys(IVA_REGIMES).map(k=>[k,ivaRotulo(k,k===ivaRegime?v.motivoIsencao:'')]));
   let fiscalHtml = `<div style="display:flex;justify-content:space-between"><span>Base Tributável:</span><span>${kz(v.baseIva||v.total)}</span></div>`;
   if(v.ivaValor>0){
     fiscalHtml+=`<div style="display:flex;justify-content:space-between"><span>${regimeLabel[ivaRegime]||'Imposto'}:</span><span>${kz(v.ivaValor)}</span></div>`;
@@ -7672,17 +7704,7 @@ function renderAGTStats(){
 /* ── QR CODE (Anexo III, Art. 7) ─────────────────────────── */
 function gerarQRCode(docNum){
   const urlConsulta = `https://portaldocontribuinte.minfin.gov.ao/consultar-fe?documentNo=${encodeURIComponent(docNum)}`;
-  const canvas = document.createElement('canvas');
-  // QR Code Model 2, Version 4 (33×33), ECC Level M, Byte mode, UTF-8
-  if(typeof QRious==='undefined'){ throw new Error('Gerador QR local não incluído neste build.'); }
-  const qr = new QRious({
-    element: canvas,
-    value: urlConsulta,
-    size: 350,      // 350×350 px conforme Anexo III
-    level: 'M',     // 15% ECC
-    mime: 'image/png'
-  });
-  return canvas.toDataURL('image/png');
+  return WSQR.dataUrl(urlConsulta, 350);
 }
 
 /* ── IMPRESSÃO DE RECIBO com QR Code (Anexo III AGT) ─────── */
@@ -7788,7 +7810,7 @@ function renderUtilizadores(){
             ${u.nome.charAt(0).toUpperCase()}
           </div>
           <div>
-            <div style="font-size:13px;font-weight:600">${u.nome}</div>
+            <div style="font-size:13px;font-weight:600">${escH(u.nome)}</div>
             ${u.padrao ? '<div style="font-size:10px;color:#F59E0B;font-weight:600">PADRÃO — eliminar após criar outro admin</div>' : ''}
           </div>
         </div>
@@ -8283,7 +8305,7 @@ function gerarConteudoDoc(v, papel, legendaVia) {
   const tipodoc = v.tipodoc || p.tipodoc || 'TV';
   const docNum  = v.docNum || `${tipodoc} ${String(v.id).padStart(3,'0')}`;
   const hora    = v.hora || '';
-  const ivaLabel = { NOR:'IVA 14%', RED:'IVA 5%', ISE:'Isento', NS:'Não Sujeito' };
+  const ivaLabel = Object.fromEntries(Object.keys(IVA_REGIMES).map(k=>[k,(k==='ISE'&&v.motivoIsencao)?'Isento — '+v.motivoIsencao:IVA_REGIMES[k].short]));
   const cfgDocAtivo = cfgDoc;
 
   return {
@@ -8331,10 +8353,8 @@ function gerarConteudoDoc(v, papel, legendaVia) {
       qrUrl:  `https://portaldocontribuinte.minfin.gov.ao/consultar-fe?documentNo=${encodeURIComponent(docNum)}`,
       qrDataUrl: (() => {
         try {
-          if (cfg.showqr === false || typeof QRious === 'undefined') return '';
-          const c = document.createElement('canvas');
-          new QRious({element:c,value:`https://portaldocontribuinte.minfin.gov.ao/consultar-fe?documentNo=${encodeURIComponent(docNum)}`,size:180,level:'M'});
-          return c.toDataURL('image/png');
+          if (cfg.showqr === false || typeof WSQR === 'undefined') return '';
+          return WSQR.dataUrl(`https://portaldocontribuinte.minfin.gov.ao/consultar-fe?documentNo=${encodeURIComponent(docNum)}`,180);
         } catch (_) { return ''; }
       })(),
       showQR: cfg.showqr !== false,
@@ -8372,18 +8392,18 @@ function htmlTemplate58(d) {
   @media print{@page{margin:0;size:58mm auto}body{padding:2mm}}
 </style></head><body>
 ${logoHtml}
-<div class="c"><strong>${e.nome}</strong></div>
+<div class="c"><strong>${escH(e.nome)}</strong></div>
 ${e.nif    ? `<div class="c sm">NIF: ${e.nif}</div>` : ''}
-${e.morada ? `<div class="c sm">${e.morada}</div>` : ''}
+${e.morada ? `<div class="c sm">${escH(e.morada)}</div>` : ''}
 ${e.tel    ? `<div class="c sm">Tel: ${e.tel}</div>` : ''}
 <div class="sep"></div>
 <div class="c"><strong>${doc.tipoLabel}</strong></div>
 <div class="row sm" style="margin-top:3px">
   <span>Nº: ${doc.num}</span><span>${doc.data} ${doc.hora}</span>
 </div>
-${mostrarCliente ? `<div class="sep"></div><div class="sm">Cliente: ${c.nome}</div><div class="sm">NIF: ${c.nif}</div>` : ''}
+${mostrarCliente ? `<div class="sep"></div><div class="sm">Cliente: ${escH(c.nome)}</div><div class="sm">NIF: ${escH(c.nif)}</div>` : ''}
 <div class="sep"></div>
-${itens.map(i => `<div class="sm">${i.nome}</div>
+${itens.map(i => `<div class="sm">${escH(i.nome)}</div>
 <div class="row sm"><span>  ${i.qty}x ${kz(i.preco)}</span><span>${kz(i.total)}</span></div>`).join('')}
 <div class="sep"></div>
 ${t.iva > 0 ? `<div class="row sm"><span>Base:</span><span>${kz(t.subtotal)}</span></div>
@@ -8437,9 +8457,9 @@ function htmlTemplate80(d) {
   @media print{@page{margin:0;size:80mm auto}body{padding:3mm}}
 </style></head><body>
 ${logoHtml}
-<div class="c"><strong style="font-size:14px">${e.nome}</strong></div>
+<div class="c"><strong style="font-size:14px">${escH(e.nome)}</strong></div>
 ${e.nif    ? `<div class="c sm">NIF: ${e.nif}</div>` : ''}
-${e.morada ? `<div class="c sm">${e.morada}</div>` : ''}
+${e.morada ? `<div class="c sm">${escH(e.morada)}</div>` : ''}
 ${e.tel    ? `<div class="c sm">Tel: ${e.tel}</div>` : ''}
 ${e.email  ? `<div class="c sm">${e.email}</div>` : ''}
 <div class="sep"></div>
@@ -8447,14 +8467,14 @@ ${e.email  ? `<div class="c sm">${e.email}</div>` : ''}
 <div class="row"><span>Documento nº: <strong>${doc.num}</strong></span></div>
 <div class="row sm"><span>Data: ${doc.data} ${doc.hora}</span></div>
 ${mostrarCliente ? `<div class="sep"></div>
-<div class="row"><span class="sm">Cliente:</span><span class="sm">${c.nome}</span></div>
+<div class="row"><span class="sm">Cliente:</span><span class="sm">${escH(c.nome)}</span></div>
 <div class="row"><span class="sm">NIF:</span><span class="sm">${c.nif}</span></div>` : ''}
 <div class="sep"></div>
 <table>
   <thead><tr><th style="width:50%">Descrição</th><th class="r">Qtd</th><th class="r">Preço</th><th class="r">Total</th></tr></thead>
   <tbody>
     ${itens.map(i => `<tr>
-      <td>${i.nome}</td>
+      <td>${escH(i.nome)}</td>
       <td class="r">${i.qty}</td>
       <td class="r">${kz(i.preco)}</td>
       <td class="r">${kz(i.total)}</td>
@@ -8525,9 +8545,9 @@ function htmlTemplateA4(d) {
 ${viaHtml}
 <div class="header">
   <div>
-    ${x.showLogo && e.logo ? `<div class="logo"><img src="${e.logo}"/></div>` : `<div class="empresa-nome">${e.nome}</div>`}
+    ${x.showLogo && e.logo ? `<div class="logo"><img src="${e.logo}"/></div>` : `<div class="empresa-nome">${escH(e.nome)}</div>`}
     ${e.nif    ? `<div style="font-size:11px;color:#555;margin-top:4px">NIF: ${e.nif}</div>` : ''}
-    ${e.morada ? `<div style="font-size:11px;color:#555">${e.morada}</div>` : ''}
+    ${e.morada ? `<div style="font-size:11px;color:#555">${escH(e.morada)}</div>` : ''}
     ${e.tel    ? `<div style="font-size:11px;color:#555">Tel: ${e.tel}</div>` : ''}
     ${e.email  ? `<div style="font-size:11px;color:#555">${e.email}</div>` : ''}
   </div>
@@ -8542,12 +8562,12 @@ ${viaHtml}
 <div class="info-grid">
   <div class="info-box">
     <div class="info-box-label">Emitido por</div>
-    <div class="info-box-val">${e.nome}</div>
+    <div class="info-box-val">${escH(e.nome)}</div>
     ${e.nif ? `<div style="font-size:11px;color:#555">NIF: ${e.nif}</div>` : ''}
   </div>
   <div class="info-box">
     <div class="info-box-label">Adquirente</div>
-    <div class="info-box-val">${c.nome}</div>
+    <div class="info-box-val">${escH(c.nome)}</div>
     <div style="font-size:11px;color:#555">NIF: ${c.nif}</div>
   </div>
 </div>
@@ -8558,7 +8578,7 @@ ${viaHtml}
   </thead>
   <tbody>
     ${itens.map(i => `<tr>
-      <td>${i.nome}</td>
+      <td>${escH(i.nome)}</td>
       <td class="r">${i.qty}</td>
       <td class="r">${kz(i.preco)}</td>
       <td class="r">${kz(i.total)}</td>
@@ -9306,7 +9326,7 @@ function renderAnaliseProdutos() {
 
       return `<tr style="border-bottom:1px solid var(--border)">
         <td style="padding:10px 12px">
-          <div style="font-weight:600;font-size:13px">${p.nome}</div>
+          <div style="font-weight:600;font-size:13px">${escH(p.nome)}</div>
           <div style="font-size:11px;color:var(--text2);margin-top:2px">${tipoBadge} ${ev.obs || ''}</div>
         </td>
         <td style="padding:10px 8px;font-family:var(--font-mono);font-size:12px;text-align:center">${ev.qty} un.</td>
@@ -9671,7 +9691,7 @@ function pesquisarClienteInline() {
         ${c.nome.charAt(0).toUpperCase()}
       </div>
       <div style="flex:1;min-width:0">
-        <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${c.nome}</div>
+        <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escH(c.nome)}</div>
         <div style="font-size:11px;color:var(--text3)">NIF: ${c.nif || '—'} ${c.tel ? '· ' + c.tel : ''}</div>
       </div>
       ${saldo > 0 ? `<span class="saldo-badge saldo-pos">Deve ${kz(saldo)}</span>` : ''}
@@ -9963,7 +9983,7 @@ function renderClientes() {
             ${c.nome.charAt(0).toUpperCase()}
           </div>
           <div>
-            <div style="font-weight:600;font-size:13px">${c.nome}</div>
+            <div style="font-weight:600;font-size:13px">${escH(c.nome)}</div>
             ${c.email ? `<div style="font-size:11px;color:var(--text3)">${c.email}</div>` : ''}
           </div>
         </div>
@@ -11771,6 +11791,117 @@ window.WetoSoftLicenseConfig = Object.freeze({
     else {nome='diario';rows=[['Data','Documento','Origem','Conta','Designação','Débito','Crédito']];E.forEach(e=>e.linhas.forEach(l=>rows.push([e.data,e.doc,e.origem,l.conta,NOME[l.conta]||'',l.deb,l.cred])));}
     const csv='\ufeff'+rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(';')).join('\r\n');
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=`${nome}-${el('ct-de').value}_${el('ct-ate').value}.csv`;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
+  };
+})();
+</script>
+<script>
+/* ===== Gerador de QR Code local ===== */
+/* Gerador de QR Code local (modelo 2, byte/UTF-8, correcção M, versões 1-10). Sem dependências.
+   Implementação própria baseada na especificação ISO/IEC 18004. */
+window.WSQR=(function(){
+  const ECC=[-1,10,16,26,18,24,16,18,22,22,26];
+  const BLK=[-1,1,1,1,2,2,4,4,4,5,5];
+  function rawModules(v){let r=(16*v+128)*v+64;if(v>=2){const n=Math.floor(v/7)+2;r-=(25*n-10)*n-55;if(v>=7)r-=36;}return r;}
+  function dataCw(v){return Math.floor(rawModules(v)/8)-ECC[v]*BLK[v];}
+  function mul(x,y){let z=0;for(let i=7;i>=0;i--){z=(z<<1)^((z>>>7)*0x11D);z^=((y>>>i)&1)*x;}return z;}
+  function divisor(d){const r=new Array(d).fill(0);r[d-1]=1;let root=1;for(let i=0;i<d;i++){for(let j=0;j<d;j++){r[j]=mul(r[j],root);if(j+1<d)r[j]^=r[j+1];}root=mul(root,2);}return r;}
+  function remainder(data,div){const r=new Array(div.length).fill(0);for(const b of data){const f=b^r.shift();r.push(0);div.forEach((c,i)=>{r[i]^=mul(c,f);});}return r;}
+  function utf8(str){return Array.from(new TextEncoder().encode(str));}
+  function encode(text){
+    const bytes=utf8(text);let ver=0;
+    for(let v=1;v<=10;v++){const cc=v<10?8:16;if(4+cc+bytes.length*8<=dataCw(v)*8){ver=v;break;}}
+    if(!ver)throw new Error('QR: texto demasiado longo');
+    const bits=[];const put=(val,len)=>{for(let i=len-1;i>=0;i--)bits.push((val>>>i)&1);};
+    put(4,4);put(bytes.length,ver<10?8:16);bytes.forEach(b=>put(b,8));
+    const cap=dataCw(ver)*8;put(0,Math.min(4,cap-bits.length));put(0,(8-bits.length%8)%8);
+    for(let p=0xEC;bits.length<cap;p^=0xEC^0x11)put(p,8);
+    const data=[];for(let i=0;i<bits.length;i+=8){let b=0;for(let j=0;j<8;j++)b=(b<<1)|bits[i+j];data.push(b);}
+    const nb=BLK[ver],el=ECC[ver],raw=Math.floor(rawModules(ver)/8),ns=nb-raw%nb,sl=Math.floor(raw/nb),div=divisor(el);
+    const blocks=[];for(let i=0,k=0;i<nb;i++){const dat=data.slice(k,k+sl-el+(i<ns?0:1));k+=dat.length;const e=remainder(dat,div);if(i<ns)dat.push(0);blocks.push(dat.concat(e));}
+    const out=[];for(let i=0;i<blocks[0].length;i++)blocks.forEach((b,j)=>{if(i!==sl-el||j>=ns)out.push(b[i]);});
+    return {ver,cw:out};
+  }
+  function build(text){
+    const {ver,cw}=encode(text);const size=ver*4+17;
+    const m=Array.from({length:size},()=>new Array(size).fill(false));
+    const fn=Array.from({length:size},()=>new Array(size).fill(false));
+    const set=(x,y,c)=>{m[y][x]=c;fn[y][x]=true;};
+    for(let i=0;i<size;i++){set(6,i,i%2===0);set(i,6,i%2===0);}
+    const finder=(x,y)=>{for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){const d=Math.max(Math.abs(dx),Math.abs(dy)),xx=x+dx,yy=y+dy;if(xx>=0&&xx<size&&yy>=0&&yy<size)set(xx,yy,d!==2&&d!==4);}};
+    finder(3,3);finder(size-4,3);finder(3,size-4);
+    if(ver>1){const n=Math.floor(ver/7)+2,step=Math.ceil((ver*4+4)/(n*2-2))*2,pos=[6];for(let p=size-7;pos.length<n;p-=step)pos.splice(1,0,p);
+      for(let i=0;i<n;i++)for(let j=0;j<n;j++){if((i===0&&j===0)||(i===0&&j===n-1)||(i===n-1&&j===0))continue;for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)set(pos[i]+dx,pos[j]+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1);}}
+    const fmt=mask=>{const d=0<<3|mask;let r=d;for(let i=0;i<10;i++)r=(r<<1)^((r>>>9)*0x537);const b=((d<<10)|r)^0x5412,g=i=>((b>>>i)&1)!==0;
+      for(let i=0;i<=5;i++)set(8,i,g(i));set(8,7,g(6));set(8,8,g(7));set(7,8,g(8));for(let i=9;i<15;i++)set(14-i,8,g(i));
+      for(let i=0;i<8;i++)set(size-1-i,8,g(i));for(let i=8;i<15;i++)set(8,size-15+i,g(i));set(8,size-8,true);};
+    fmt(0);
+    if(ver>=7){let r=ver;for(let i=0;i<12;i++)r=(r<<1)^((r>>>11)*0x1F25);const b=(ver<<12)|r;for(let i=0;i<18;i++){const c=((b>>>i)&1)!==0,a=size-11+i%3,bb=Math.floor(i/3);set(a,bb,c);set(bb,a,c);}}
+    let i=0;for(let right=size-1;right>=1;right-=2){if(right===6)right=5;for(let vert=0;vert<size;vert++)for(let j=0;j<2;j++){const x=right-j,up=((right+1)&2)===0,y=up?size-1-vert:vert;if(!fn[y][x]&&i<cw.length*8){m[y][x]=((cw[i>>>3]>>>(7-(i&7)))&1)!==0;i++;}}}
+    const masks=[(x,y)=>(x+y)%2===0,(x,y)=>y%2===0,(x,y)=>x%3===0,(x,y)=>(x+y)%3===0,(x,y)=>(Math.floor(x/3)+Math.floor(y/2))%2===0,(x,y)=>x*y%2+x*y%3===0,(x,y)=>(x*y%2+x*y%3)%2===0,(x,y)=>((x+y)%2+x*y%3)%2===0];
+    const apply=k=>{for(let y=0;y<size;y++)for(let x=0;x<size;x++)if(!fn[y][x]&&masks[k](x,y))m[y][x]=!m[y][x];};
+    const pen=()=>{let p=0;
+      const line=get=>{let run=1,prev=get(0);for(let k=1;k<size;k++){const c=get(k);if(c===prev)run++;else{if(run>=5)p+=run-2;run=1;prev=c;}}if(run>=5)p+=run-2;};
+      for(let a=0;a<size;a++){line(k=>m[a][k]);line(k=>m[k][a]);}
+      for(let y=0;y<size-1;y++)for(let x=0;x<size-1;x++){const c=m[y][x];if(c===m[y][x+1]&&c===m[y+1][x]&&c===m[y+1][x+1])p+=3;}
+      const pat=[true,false,true,true,true,false,true],chk=get=>{for(let s=0;s+7<=size;s++){let ok=true;for(let k=0;k<7;k++)if(get(s+k)!==pat[k]){ok=false;break;}if(!ok)continue;
+        const lightB=[1,2,3,4].every(d=>s-d<0||!get(s-d)),lightA=[0,1,2,3].every(d=>s+7+d>=size||!get(s+7+d));if(lightB||lightA)p+=40;}};
+      for(let a=0;a<size;a++){chk(k=>m[a][k]);chk(k=>m[k][a]);}
+      let dark=0;m.forEach(r=>r.forEach(c=>{if(c)dark++;}));p+=Math.floor(Math.abs(dark*20-size*size*10)/(size*size))*10;return p;};
+    let best=0,bp=Infinity;for(let k=0;k<8;k++){apply(k);fmt(k);const q=pen();if(q<bp){bp=q;best=k;}apply(k);}
+    apply(best);fmt(best);
+    return m;
+  }
+  function svg(text,px){const m=build(text),n=m.length,q=4,t=n+q*2;let d='';
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(m[y][x])d+=`M${x+q},${y+q}h1v1h-1z`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${t} ${t}" width="${px||180}" height="${px||180}" shape-rendering="crispEdges"><rect width="${t}" height="${t}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;}
+  function dataUrl(text,px){return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg(text,px));}
+  return {build,svg,dataUrl};
+})();
+
+/* ===== Exportações fiscais: SAF-T (AO) base e inventário ===== */
+(function(){
+  'use strict';
+  const X=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+  const r2=n=>(Math.round((Number(n)||0)*100)/100).toFixed(2);
+  const dl=(nome,txt,mime)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:mime}));a.download=nome;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);};
+  const isoDia=v=>String(v.dataISO||'').slice(0,10);
+  function taxCode(regime){return regime==='NOR'?'NOR':regime==='RED'?'RED':regime==='SIM'?'SIM':'ISE';}
+  window.gerarSAFT=function(de,ate){
+    const p=DB.perfil||{}, docs=DB.vendas.filter(v=>(!de||isoDia(v)>=de)&&(!ate||isoDia(v)<=ate)).sort((a,b)=>String(a.dataISO).localeCompare(String(b.dataISO)));
+    const ano=(ate||de||new Date().toISOString()).slice(0,4);
+    let tc=0,td=0,inv='';
+    docs.forEach(v=>{
+      const nc=v.tipodoc==='NC', sg=nc?-1:1, rate=Number(v.ivaRate)||0, anul=v.status==='A';
+      const tot=Math.abs(v.total), base=Math.abs(v.baseIva!=null?v.baseIva:v.total), iva=Math.abs(v.ivaValor||0);
+      if(!anul){ if(nc) td+=base; else tc+=base; }
+      let linhas='';
+      (v.itens||[]).forEach((i,k)=>{
+        const bruto=Math.abs(i.preco*i.qty), net=rate>0?bruto/(1+rate):bruto, unit=rate>0?Math.abs(i.preco)/(1+rate):Math.abs(i.preco);
+        const exemp=rate===0?`<TaxExemptionReason>${X(v.ivaRegime==='ISE'?(v.motivoIsencao||'Isento'):IVA_REGIMES[v.ivaRegime||'NS'].label)}</TaxExemptionReason>`:'';
+        linhas+=`<Line><LineNumber>${k+1}</LineNumber><ProductCode>${X(i.id)}</ProductCode><ProductDescription>${X(i.nome)}</ProductDescription><Quantity>${Math.abs(i.qty)}</Quantity><UnitOfMeasure>UN</UnitOfMeasure><UnitPrice>${r2(unit)}</UnitPrice><TaxPointDate>${isoDia(v)}</TaxPointDate><Description>${X(i.nome)}</Description><${nc?'Debit':'Credit'}Amount>${r2(net)}</${nc?'Debit':'Credit'}Amount><Tax><TaxType>IVA</TaxType><TaxCountryRegion>AO</TaxCountryRegion><TaxCode>${taxCode(v.ivaRegime)}</TaxCode><TaxPercentage>${r2(rate*100)}</TaxPercentage></Tax>${exemp}</Line>`;
+      });
+      inv+=`<Invoice><InvoiceNo>${X(v.docNum||v.id)}</InvoiceNo><DocumentStatus><InvoiceStatus>${anul?'A':'N'}</InvoiceStatus><InvoiceStatusDate>${X(v.dataISO)}</InvoiceStatusDate><SourceID>${X(v.userId||'')}</SourceID><SourceBilling>P</SourceBilling></DocumentStatus><Hash>${X(v.hash||'0')}</Hash><InvoiceDate>${isoDia(v)}</InvoiceDate><InvoiceType>${X(v.tipodoc||'FR')}</InvoiceType><SystemEntryDate>${X(v.createdAt||v.dataISO)}</SystemEntryDate><CustomerID>${X(v.clienteId||'CONSUMIDOR-FINAL')}</CustomerID>${nc&&v.docOrigem?`<References><Reference>${X(v.docOrigem)}</Reference></References>`:''}${linhas}<DocumentTotals><TaxPayable>${r2(iva)}</TaxPayable><NetTotal>${r2(base)}</NetTotal><GrossTotal>${r2(tot)}</GrossTotal></DocumentTotals></Invoice>`;
+    });
+    const cli=(DB.clientes||[]).map(c=>`<Customer><CustomerID>${X(c.id)}</CustomerID><AccountID>Desconhecido</AccountID><CustomerTaxID>${X(c.nif||'999999999')}</CustomerTaxID><CompanyName>${X(c.nome)}</CompanyName><BillingAddress><AddressDetail>${X(c.morada||'Desconhecido')}</AddressDetail><City>Desconhecido</City><Country>AO</Country></BillingAddress><SelfBillingIndicator>0</SelfBillingIndicator></Customer>`).join('')
+      +`<Customer><CustomerID>CONSUMIDOR-FINAL</CustomerID><AccountID>Desconhecido</AccountID><CustomerTaxID>999999999</CustomerTaxID><CompanyName>Consumidor Final</CompanyName><BillingAddress><AddressDetail>Desconhecido</AddressDetail><City>Desconhecido</City><Country>AO</Country></BillingAddress><SelfBillingIndicator>0</SelfBillingIndicator></Customer>`;
+    const forn=(DB.fornecedores||[]).map(f=>`<Supplier><SupplierID>${X(f.id)}</SupplierID><AccountID>Desconhecido</AccountID><SupplierTaxID>${X(f.nif||'999999999')}</SupplierTaxID><CompanyName>${X(f.nome)}</CompanyName><SelfBillingIndicator>0</SelfBillingIndicator></Supplier>`).join('');
+    const prod=(DB.produtos||[]).map(x=>`<Product><ProductType>P</ProductType><ProductCode>${X(x.id)}</ProductCode><ProductDescription>${X(x.nome)}</ProductDescription><ProductNumberCode>${X(x.cod||x.id)}</ProductNumberCode></Product>`).join('');
+    const taxes=Object.keys(IVA_REGIMES).filter(k=>k!=='NS'&&k!=='EXC').map(k=>`<TaxTableEntry><TaxType>IVA</TaxType><TaxCountryRegion>AO</TaxCountryRegion><TaxCode>${k}</TaxCode><Description>${X(IVA_REGIMES[k].label)}</Description><TaxPercentage>${r2(IVA_REGIMES[k].rate*100)}</TaxPercentage></TaxTableEntry>`).join('');
+    const hoje=new Date().toISOString();
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<!-- RASCUNHO: estrutura inspirada no SAF-T (AO); NÃO validada contra o XSD oficial da AGT. -->\n<AuditFile xmlns="urn:OECD:StandardAuditFile-Tax:AO_1.01_01"><Header><AuditFileVersion>1.01_01</AuditFileVersion><CompanyID>${X(p.nif)}</CompanyID><TaxRegistrationNumber>${X(p.nif)}</TaxRegistrationNumber><TaxAccountingBasis>F</TaxAccountingBasis><CompanyName>${X(p.nome)}</CompanyName><BusinessName>${X(p.nome)}</BusinessName><CompanyAddress><AddressDetail>${X(p.morada||'Desconhecido')}</AddressDetail><City>Desconhecido</City><Country>AO</Country></CompanyAddress><FiscalYear>${ano}</FiscalYear><StartDate>${de||ano+'-01-01'}</StartDate><EndDate>${ate||ano+'-12-31'}</EndDate><CurrencyCode>AOA</CurrencyCode><DateCreated>${hoje.slice(0,10)}</DateCreated><TaxEntity>Global</TaxEntity><ProductCompanyTaxID>Sabuka Software</ProductCompanyTaxID><SoftwareValidationNumber>${X(p.certAgt||'0')}</SoftwareValidationNumber><ProductID>WetoSoft/Sabuka Software</ProductID><ProductVersion>testing</ProductVersion></Header><MasterFiles>${cli}${forn}${prod}<TaxTable>${taxes}</TaxTable></MasterFiles><SourceDocuments><SalesInvoices><NumberOfEntries>${docs.length}</NumberOfEntries><TotalDebit>${r2(td)}</TotalDebit><TotalCredit>${r2(tc)}</TotalCredit>${inv}</SalesInvoices></SourceDocuments></AuditFile>`;
+  };
+  window.exportarSAFT=function(){
+    const de=document.getElementById('ct-de').value, ate=document.getElementById('ct-ate').value;
+    if(!DB.perfil||!DB.perfil.nif){alert('Preencha o NIF da empresa em Perfil antes de exportar o SAF-T.');return;}
+    dl(`SAFT-AO_${de||'inicio'}_${ate||'fim'}.xml`,gerarSAFT(de,ate),'application/xml;charset=utf-8');
+  };
+  window.exportarInventario=function(){
+    const hoje=new Date().toISOString().slice(0,10);
+    const rows=[['Código','Produto','Categoria','Quantidade','Custo unitário','Valor em stock']];
+    let tot=0;
+    (DB.produtos||[]).filter(x=>x.activo!==false).forEach(x=>{const v=(Number(x.stock)||0)*(Number(x.compra)||0);tot+=v;rows.push([x.cod||x.id,x.nome,x.cat||'',x.stock||0,x.compra||0,v]);});
+    rows.push(['','TOTAL','','','',tot]);
+    dl(`inventario-${hoje}.csv`,'\ufeff'+rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(';')).join('\r\n'),'text/csv;charset=utf-8');
   };
 })();
 </script>
