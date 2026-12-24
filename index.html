@@ -3275,7 +3275,7 @@ tr:hover td{background:var(--bg3)}
 <option value="RED">IVA Reduzido (5%)</option>
 <option value="NOR">IVA Normal (14%)</option>
 </select>
-<input id="pf-motivo-isencao" list="dl-motivos-isencao" placeholder="Motivo de isenção (obrigatório se Isento)" style="margin-top:6px" type="text"/>
+<input id="pf-motivo-isencao" list="dl-motivos-isencao" placeholder="Motivo de isenção — escolha da lista (código Mxx)" style="margin-top:6px" type="text"/>
 <datalist id="dl-motivos-isencao"></datalist>
 </div>
 </div>
@@ -3892,7 +3892,7 @@ tr:hover td{background:var(--bg3)}
 <div class="tc" style="margin-bottom:14px;padding:16px">
 <div style="font-weight:700;font-size:13px;margin-bottom:10px">🔄 Consultar Estado de Submissão (obterEstado)</div>
 <div style="display:flex;gap:10px">
-<input id="agt-guid-query" placeholder="submissionGUID a consultar..." style="flex:1;padding:9px 12px;background:var(--bg3);border:1.5px solid var(--border);border-radius:var(--radius-sm);color:var(--text);font-size:13px;outline:none" type="text"/>
+<input id="agt-guid-query" placeholder="submissionGUID ou requestID a consultar..." style="flex:1;padding:9px 12px;background:var(--bg3);border:1.5px solid var(--border);border-radius:var(--radius-sm);color:var(--text);font-size:13px;outline:none" type="text"/>
 <button class="btn-sm" onclick="consultarEstadoAGT()">Consultar</button>
 </div>
 <div id="agt-estado-resultado" style="margin-top:10px;font-size:12px;font-family:var(--font-mono);color:var(--text2)"></div>
@@ -4275,26 +4275,33 @@ window.escH=escH;
 /* ── REGIMES DE IVA (fonte única) ───────────────────────── */
 /* Taxas: Código do IVA (Lei 14/23; Lei 14/25). Confirmar com o contabilista antes de uso fiscal real. */
 const IVA_REGIMES = {
-  NS: {rate:0,    label:'Não Sujeito a IVA',        short:'Não Sujeito'},
-  EXC:{rate:0,    label:'Regime de Exclusão',       short:'Regime de Exclusão'},
+  NS: {rate:0,    label:'Transmissão de bens e serviço não sujeita (M02)', short:'Não sujeito (M02)'},
+  EXC:{rate:0,    label:'IVA – Regime de Exclusão (M04)', short:'IVA – Regime de Exclusão (M04)'},
   ISE:{rate:0,    label:'Isento de IVA',            short:'Isento'},
-  SIM:{rate:0.07, label:'IVA Simplificado (7%)',    short:'IVA 7%'},
+  SIM:{rate:0.07, label:'IVA Simplificado (7%) – Regime Simplificado (M00)', short:'IVA 7% – Regime Simplificado (M00)'},
   RED:{rate:0.05, label:'IVA Reduzido (5%)',        short:'IVA 5%'},
   NOR:{rate:0.14, label:'IVA Normal (14%)',         short:'IVA 14%'}
 };
 window.IVA_REGIMES = IVA_REGIMES;
 const MOTIVOS_ISENCAO = [
-  'Isento nos termos do art. 12.º do Código do IVA',
-  'Isento — medicamentos e equipamentos médicos',
-  'Isento — livros',
-  'Isento — serviços de educação',
-  'Isento — serviços de saúde',
-  'Isento — exportação'
+  'M10 — Isento nos termos da alínea a) do n.º 1 do artigo 12.º do CIVA (bens alimentares)',
+  'M11 — Isento nos termos da alínea b) do n.º 1 do artigo 12.º do CIVA (medicamentos)',
+  'M12 — Isento nos termos da alínea c) do n.º 1 do artigo 12.º do CIVA (cadeiras de rodas e aparelhos para deficientes)',
+  'M13 — Isento nos termos da alínea d) do n.º 1 do artigo 12.º do CIVA (livros)',
+  'M14 — Isento nos termos da alínea e) do n.º 1 do artigo 12.º do CIVA (locação de imóveis habitacionais)',
+  'M17 — Isento nos termos da alínea h) do n.º 1 do artigo 12.º do CIVA (transporte colectivo de passageiros)',
+  'M21 — Isento nos termos da alínea l) do n.º 1 do artigo 12.º do CIVA (ensino)',
+  'M22 — Isento nos termos da alínea m) do artigo 12.º do CIVA (serviços médicos)',
+  'M24 — Isento nos termos da alínea o) do artigo 12.º do CIVA (equipamentos médicos)',
+  'M30 — Isento nos termos da alínea a) do artigo 15.º do CIVA (exportação)'
 ];
+function codigoIsencao(txt){ const m=/^(M\d\d)\b/.exec(String(txt||'').trim()); return m?m[1]:''; }
+function codigoIsenc(v){ const r=v.ivaRegime||'NS'; return r==='ISE'?(codigoIsencao(v.motivoIsencao)||'M10'):r==='EXC'?'M04':'M02'; }
+function taxCodeAGT(regime){ return regime==='NOR'?'NOR':regime==='RED'?'RED':regime==='SIM'?'OUT':'ISE'; }
 function ivaTaxa(regime){ const r=IVA_REGIMES[regime]; return r?r.rate:0; }
 function ivaRotulo(regime, motivo){
   const r=IVA_REGIMES[regime]||IVA_REGIMES.NS;
-  return (regime==='ISE' && motivo) ? r.label+' — '+motivo : r.label;
+  return (regime==='ISE' && motivo) ? motivo : r.label;
 }
 
 /* ── PERSISTÊNCIA ───────────────────────────────────────── */
@@ -6848,7 +6855,7 @@ async function salvarPerfil(){
   DB.perfil.tipodoc   = document.getElementById('pf-tipodoc').value;
   DB.perfil.ivaRegime = document.getElementById('pf-iva-regime').value;
   DB.perfil.motivoIsencao = (document.getElementById('pf-motivo-isencao')?.value||'').trim();
-  if(DB.perfil.ivaRegime==='ISE' && !DB.perfil.motivoIsencao){ alert('Indique o motivo de isenção de IVA.'); return; }
+  if(DB.perfil.ivaRegime==='ISE' && !codigoIsencao(DB.perfil.motivoIsencao)){ alert('Indique o motivo de isenção de IVA escolhendo um código da lista (ex.: M10 …).'); return; }
   DB.perfil.cae    = document.getElementById('pf-cae').value.trim();
   DB.perfil.certAgt = document.getElementById('pf-cert-agt').value.trim();
   DB.perfil.pais = document.getElementById('pf-pais').value.trim()||'AO';
@@ -7544,19 +7551,21 @@ async function submeterPendentesAGT(){
 
   let totalOk=0, totalErr=0;
   const cfg = carregarConfigAGT();
+  if(cfg.url && cfg.token && (!DB.perfil.nif || !DB.perfil.certAgt)){ alert('Para submeter à AGT preencha o NIF e o n.º de validação do software (Perfil).'); return; }
 
   for(const lote of lotes){
     const guid = gerarUUID();
     const documentos = lote.map(v=>construirPayloadDocumento(v));
-    const payload = { submissionGUID: guid, documentos };
+    const payload = construirEnvelopeAGT(guid, documentos);
 
     agtLog('OK', `registarFactura → submissionGUID: ${guid} | ${lote.length} doc(s)`);
 
     if(cfg.url && cfg.token){
       try{
         const resp = await agtFetch('registarFactura', payload);
+        const requestID = (resp && typeof resp==='object') ? (resp.requestID||resp.requestId||'') : String(resp||'');
         lote.forEach(v=>{
-          v.submissionGUID = guid;
+          v.submissionGUID = guid; v.requestID = requestID;
           v.agtStatus = 'submetido';
           v.agtResultCode = null;
         });
@@ -7584,37 +7593,45 @@ async function submeterPendentesAGT(){
 }
 
 function construirPayloadDocumento(v){
-  const p = DB.perfil;
-  const cfg = carregarConfigAGT();
-  return {
+  const p = DB.perfil||{};
+  const nc = v.tipodoc==='NC', rate = Number(v.ivaRate)||0, r2=n=>Math.round((Number(n)||0)*100)/100;
+  const tipoAGT = {TV:'TV',FT:'FT',FR:'FR',NC:'NC',ND:'ND',FA:'FA',FG:'FG',RC:'RC',RG:'RG'}[v.tipodoc]||'TV';
+  const exCod = rate===0 ? codigoIsenc(v) : undefined;
+  const lines = (v.itens||[]).map((it,i)=>{
+    const unitBruto=Math.abs(it.preco), unit=rate>0?unitBruto/(1+rate):unitBruto, net=r2(unit*Math.abs(it.qty));
+    const tax={ taxType: (v.ivaRegime==='NS'||v.ivaRegime==='EXC')?'NS':'IVA', taxCountryRegion:'AO', taxCode: taxCodeAGT(v.ivaRegime||'NS'),
+      taxPercentage: r2(rate*100), taxContribution: Math.ceil(net*rate*100-1e-9)/100 };
+    if(tax.taxType==='NS') delete tax.taxCode;
+    if(rate===0){ tax.taxExemptionCode = exCod; }
+    const line={ lineNumber:i+1, productCode:String(it.id), productDescription:it.nome, quantity:Math.abs(it.qty), unitOfMeasure:'UN',
+      unitPrice:r2(unit), unitPriceBase:r2(unit), settlementAmount:0, taxes:[tax] };
+    if(nc){ line.debitAmount=net; line.referenceInfo={reference:v.docOrigem||'',reason:(v.motivoAnulacao||'').slice(0,60)}; } else { line.creditAmount=net; }
+    return line;
+  });
+  const d={
     documentNo: v.docNum || '',
-    taxRegistrationNumber: p.nif || '',
-    documentType: v.tipodoc || 'TV',
-    documentStatus: v.status || 'N',
-    documentDate: v.dataISO || new Date().toISOString(),
+    documentStatus: v.status==='A' ? 'A' : 'N',
+    jwsDocumentSignature: v.hash || '',
+    documentDate: String(v.dataISO||new Date().toISOString()).slice(0,10),
+    documentType: tipoAGT,
+    systemEntryDate: String(v.createdAt||v.dataISO||new Date().toISOString()).slice(0,19),
+    customerCountry: 'AO',
     customerTaxID: v.clienteNif || '999999999',
-    customerCountry: p.pais || 'AO',
-    companyName: p.nome || '',
-    invoicingMethod: cfg.metodo || 'FESF',
-    documentCancelReason: v.status==='A' ? (v.motivoAnulacao||'N').charAt(0) : undefined,
-    rejectedDocumentNo: v.tipodoc==='C' ? v.docOrigem : undefined,
-    documentTotals: {
-      taxPayable: v.ivaValor || 0,
-      netTotal: v.baseIva || v.total || 0,
-      grossTotal: v.total || 0
-    },
-    lineItems: (v.itens||[]).map((it,i)=>({
-      lineNo: i+1,
-      description: it.nome,
-      quantity: it.qty,
-      unitPrice: it.preco,
-      lineTotal: it.preco*it.qty
-    })),
-    softwareInfo: {
-      softwareName: 'WetoSoft',
-      softwareVersion: '1.0.0',
-      softwareDeveloper: 'WetoSoft Angola'
-    }
+    companyName: v.clienteNome || 'Consumidor Final',
+    lines,
+    documentTotals:{ taxPayable:Math.abs(r2(v.ivaValor||0)), netTotal:Math.abs(r2(v.baseIva!=null?v.baseIva:v.total)), grossTotal:Math.abs(r2(v.total)) }
+  };
+  if(p.cae && /^\d{5}$/.test(p.cae)) d.eacCode=p.cae;
+  if(v.status==='A'){ d.documentCancelReason=(v.motivoAnulacao||'N').charAt(0).toUpperCase()==='I'?'I':'N'; }
+  return d;
+}
+function construirEnvelopeAGT(guid, docs){
+  const p = DB.perfil||{};
+  return {
+    schemaVersion:'1.0', submissionGUID:guid, taxRegistrationNumber:String(p.nif||''), submissionTimeStamp:new Date().toISOString(),
+    softwareInfo:{ softwareInfoDetail:{ productId:'WetoSoft', productVersion:'testing', softwareValidationNumber:String(p.certAgt||'') },
+      jwsSoftwareSignature:'' /* assinatura do produtor: fornecida no processo de validação da AGT */ },
+    numberOfEntries:docs.length, documents:docs
   };
 }
 
@@ -7631,7 +7648,10 @@ async function consultarEstadoAGT(){
 
   if(cfg.url && cfg.token){
     try{
-      const resp = await agtFetch('obterEstado', { submissionGUID: guid });
+      const doc = DB.vendas.find(v=>v.submissionGUID===guid || v.requestID===guid);
+      const requestID = (doc && doc.requestID) || guid;
+      const env = construirEnvelopeAGT(guid, []);
+      const resp = await agtFetch('obterEstado', { schemaVersion:'1.0', taxRegistrationNumber:env.taxRegistrationNumber, submissionTimeStamp:env.submissionTimeStamp, softwareInfo:env.softwareInfo, jwsSignature:'', requestID });
       el.innerHTML = `<strong>resultCode:</strong> ${resp.resultCode} — ${interpretarResultCode(resp.resultCode)}<br><pre style="font-size:10px;margin-top:6px;overflow:auto">${JSON.stringify(resp,null,2)}</pre>`;
       // actualizar docs locais
       if(resp.resultCode===0||resp.resultCode===1||resp.resultCode===2){
@@ -8305,7 +8325,7 @@ function gerarConteudoDoc(v, papel, legendaVia) {
   const tipodoc = v.tipodoc || p.tipodoc || 'TV';
   const docNum  = v.docNum || `${tipodoc} ${String(v.id).padStart(3,'0')}`;
   const hora    = v.hora || '';
-  const ivaLabel = Object.fromEntries(Object.keys(IVA_REGIMES).map(k=>[k,(k==='ISE'&&v.motivoIsencao)?'Isento — '+v.motivoIsencao:IVA_REGIMES[k].short]));
+  const ivaLabel = Object.fromEntries(Object.keys(IVA_REGIMES).map(k=>[k,(k==='ISE'&&v.motivoIsencao)?v.motivoIsencao:IVA_REGIMES[k].short]));
   const cfgDocAtivo = cfgDoc;
 
   return {
@@ -11865,7 +11885,7 @@ window.WSQR=(function(){
   const r2=n=>(Math.round((Number(n)||0)*100)/100).toFixed(2);
   const dl=(nome,txt,mime)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:mime}));a.download=nome;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);};
   const isoDia=v=>String(v.dataISO||'').slice(0,10);
-  function taxCode(regime){return regime==='NOR'?'NOR':regime==='RED'?'RED':regime==='SIM'?'SIM':'ISE';}
+  function taxCode(regime){return taxCodeAGT(regime);}
   window.gerarSAFT=function(de,ate){
     const p=DB.perfil||{}, docs=DB.vendas.filter(v=>(!de||isoDia(v)>=de)&&(!ate||isoDia(v)<=ate)).sort((a,b)=>String(a.dataISO).localeCompare(String(b.dataISO)));
     const ano=(ate||de||new Date().toISOString()).slice(0,4);
@@ -11877,7 +11897,7 @@ window.WSQR=(function(){
       let linhas='';
       (v.itens||[]).forEach((i,k)=>{
         const bruto=Math.abs(i.preco*i.qty), net=rate>0?bruto/(1+rate):bruto, unit=rate>0?Math.abs(i.preco)/(1+rate):Math.abs(i.preco);
-        const exemp=rate===0?`<TaxExemptionReason>${X(v.ivaRegime==='ISE'?(v.motivoIsencao||'Isento'):IVA_REGIMES[v.ivaRegime||'NS'].label)}</TaxExemptionReason>`:'';
+        const exemp=rate===0?`<TaxExemptionReason>${X(v.ivaRegime==='ISE'?(v.motivoIsencao||'Isento'):IVA_REGIMES[v.ivaRegime||'NS'].label)}</TaxExemptionReason><TaxExemptionCode>${X(codigoIsenc(v))}</TaxExemptionCode>`:'';
         linhas+=`<Line><LineNumber>${k+1}</LineNumber><ProductCode>${X(i.id)}</ProductCode><ProductDescription>${X(i.nome)}</ProductDescription><Quantity>${Math.abs(i.qty)}</Quantity><UnitOfMeasure>UN</UnitOfMeasure><UnitPrice>${r2(unit)}</UnitPrice><TaxPointDate>${isoDia(v)}</TaxPointDate><Description>${X(i.nome)}</Description><${nc?'Debit':'Credit'}Amount>${r2(net)}</${nc?'Debit':'Credit'}Amount><Tax><TaxType>IVA</TaxType><TaxCountryRegion>AO</TaxCountryRegion><TaxCode>${taxCode(v.ivaRegime)}</TaxCode><TaxPercentage>${r2(rate*100)}</TaxPercentage></Tax>${exemp}</Line>`;
       });
       inv+=`<Invoice><InvoiceNo>${X(v.docNum||v.id)}</InvoiceNo><DocumentStatus><InvoiceStatus>${anul?'A':'N'}</InvoiceStatus><InvoiceStatusDate>${X(v.dataISO)}</InvoiceStatusDate><SourceID>${X(v.userId||'')}</SourceID><SourceBilling>P</SourceBilling></DocumentStatus><Hash>${X(v.hash||'0')}</Hash><InvoiceDate>${isoDia(v)}</InvoiceDate><InvoiceType>${X(v.tipodoc||'FR')}</InvoiceType><SystemEntryDate>${X(v.createdAt||v.dataISO)}</SystemEntryDate><CustomerID>${X(v.clienteId||'CONSUMIDOR-FINAL')}</CustomerID>${nc&&v.docOrigem?`<References><Reference>${X(v.docOrigem)}</Reference></References>`:''}${linhas}<DocumentTotals><TaxPayable>${r2(iva)}</TaxPayable><NetTotal>${r2(base)}</NetTotal><GrossTotal>${r2(tot)}</GrossTotal></DocumentTotals></Invoice>`;
