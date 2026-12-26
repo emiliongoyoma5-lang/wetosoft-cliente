@@ -4299,6 +4299,18 @@ function valorPorExtenso(n){
 }
 window.valorPorExtenso=valorPorExtenso;
 function b64url(buf){ return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+function agtActiva(){ try{ const c=carregarConfigAGT(); return !!(c.url&&c.token); }catch(_){ return false; } }
+function pendentesAGT(auto){ return (DB.vendas||[]).filter(v=>!v.agtStatus||v.agtStatus==='pendente'||(v.agtStatus==='erro'&&!(auto&&(v.agtTentativas||0)>=3))); }
+function emContingencia(v){ return agtActiva() && (!v.agtStatus||v.agtStatus==='pendente'||v.agtStatus==='erro'); }
+let _agtASubmeter=false;
+async function sincronizarAGTSePossivel(){
+  if(_agtASubmeter||!agtActiva()||!navigator.onLine||!pendentesAGT(true).length) return;
+  if(!DB.perfil||!DB.perfil.nif||!DB.perfil.certAgt) return;
+  _agtASubmeter=true; try{ await submeterPendentesAGT(true); }catch(e){ console.warn('sync AGT:',e); } finally{ _agtASubmeter=false; }
+}
+window.addEventListener('online',()=>setTimeout(sincronizarAGTSePossivel,1500));
+setInterval(sincronizarAGTSePossivel,120000);
+setTimeout(sincronizarAGTSePossivel,8000);
 const DIAS_MAX_SEM_COMUNICAR = 60; /* Decreto Presidencial 71/25 */
 function bloqueioComunicacao(){
   try{
@@ -7600,9 +7612,9 @@ async function agtFetch(endpoint, body){
 }
 
 /* ── SUBMISSÃO registarFactura ───────────────────────────── */
-async function submeterPendentesAGT(){
-  const pendentes = DB.vendas.filter(v=>!v.agtStatus||v.agtStatus==='pendente');
-  if(!pendentes.length){ alert('Sem documentos pendentes de submissão.'); return; }
+async function submeterPendentesAGT(silencioso){
+  const pendentes = pendentesAGT(!!silencioso);
+  if(!pendentes.length){ if(!silencioso) alert('Sem documentos pendentes de submissão.'); return; }
 
   // lotes de 30 (Anexo II)
   const lotes = [];
@@ -7610,7 +7622,7 @@ async function submeterPendentesAGT(){
 
   let totalOk=0, totalErr=0;
   const cfg = carregarConfigAGT();
-  if(cfg.url && cfg.token && (!DB.perfil.nif || !DB.perfil.certAgt)){ alert('Para submeter à AGT preencha o NIF e o n.º de validação do software (Perfil).'); return; }
+  if(cfg.url && cfg.token && (!DB.perfil.nif || !DB.perfil.certAgt)){ if(silencioso) return; alert('Para submeter à AGT preencha o NIF e o n.º de validação do software (Perfil).'); return; }
 
   for(const lote of lotes){
     const guid = gerarUUID();
@@ -7632,7 +7644,7 @@ async function submeterPendentesAGT(){
         totalOk += lote.length;
         agtLog('OK', `Lote ${guid} aceite pela AGT para validação posterior.`);
       }catch(err){
-        lote.forEach(v=>{ v.agtStatus='erro'; v.agtErro=err.message; });
+        lote.forEach(v=>{ v.agtStatus='erro'; v.agtErro=err.message; v.agtTentativas=(v.agtTentativas||0)+1; });
         await saveDB();
         totalErr += lote.length;
         agtLog('ERR', `Erro no lote ${guid}: ${err.message}`);
@@ -7648,7 +7660,9 @@ async function submeterPendentesAGT(){
 
   renderAGTDocs();
   renderAGTStats();
-  alert(`Submissão concluída.\n✅ ${totalOk} documentos enviados.\n❌ ${totalErr} com erro.`);
+  if(!silencioso) alert(`Submissão concluída.\n✅ ${totalOk} documentos enviados.\n❌ ${totalErr} com erro.`);
+  else agtLog('OK',`Envio automático: ${totalOk} enviados, ${totalErr} com erro.`);
+  return {ok:totalOk,erro:totalErr};
 }
 
 function construirPayloadDocumento(v){
@@ -8407,6 +8421,7 @@ function gerarConteudoDoc(v, papel, legendaVia) {
       hora,
       estado:   v.status || 'N',
       via:      legendaVia,
+      contingencia: emContingencia(v),
       seq:      v.sequencial || '',
     },
     cliente: {
@@ -8457,8 +8472,8 @@ function htmlTemplate58(d) {
          <img src="${x.qrDataUrl}" style="width:100px;height:100px;object-fit:contain" alt="QR">
        </div>
        <div style="text-align:center;font-size:8px;color:#666;margin-bottom:4px">Consultar em portaldocontribuinte.minfin.gov.ao</div>` : '';
-  const viaHtml = doc.via
-    ? `<div style="text-align:center;font-size:9px;font-weight:bold;border:1px solid #000;padding:2px;margin:4px 0">${doc.via}</div>` : '';
+  const viaHtml = (doc.via
+    ? `<div style="text-align:center;font-size:9px;font-weight:bold;border:1px solid #000;padding:2px;margin:4px 0">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '');
 
   return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <style>
@@ -8513,8 +8528,8 @@ function htmlTemplate80(d) {
   const mostrarCliente = c.nif !== '999999999' || c.nome !== 'Consumidor Final';
   const logoHtml = x.showLogo && e.logo
     ? `<div style="text-align:center;margin-bottom:8px"><img src="${e.logo}" style="height:54px;width:auto;object-fit:contain;max-width:200px"/></div>` : '';
-  const viaHtml = doc.via
-    ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:1px solid #000;padding:3px;margin:5px 0">${doc.via}</div>` : '';
+  const viaHtml = (doc.via
+    ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:1px solid #000;padding:3px;margin:5px 0">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '');
   const qrHtml = x.showQR
     ? `<div style="text-align:center;margin:10px 0 4px">
          <img src="${x.qrDataUrl}" style="width:120px;height:120px;object-fit:contain" alt="QR">
@@ -8588,8 +8603,8 @@ function htmlTemplateA4(d) {
   const { empresa: e, documento: doc, cliente: c, itens, totais: t, extras: x } = d;
   const kz = n => { try { return fmt(n); } catch(e) { return Number(n).toLocaleString('pt-AO',{minimumFractionDigits:2,maximumFractionDigits:2})+' Kz'; } };
   const mostrarCliente = c.nif !== '999999999';
-  const viaHtml = doc.via
-    ? `<div style="text-align:right;font-size:11px;font-weight:600;color:#555;margin-bottom:8px">${doc.via}</div>` : '';
+  const viaHtml = (doc.via
+    ? `<div style="text-align:right;font-size:11px;font-weight:600;color:#555;margin-bottom:8px">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '');
 
   return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <style>
@@ -8832,6 +8847,7 @@ function gerarESCPOS(d) {
   txt('WetoSoft - Software Facturacao'.substring(0, COL)); nl();
 
   // Legenda da via
+  if (doc.contingencia) { txt('EMITIDO EM CONTINGENCIA,'.substring(0, COL)); nl(); txt('PENDENTE DE AUTORIZACAO'.substring(0, COL)); nl(); }
   if (doc.via) {
     sep();
     centre(); bold(true);
@@ -9558,6 +9574,11 @@ async function abrirCaixa() {
 async function fecharCaixa() {
   const caixa   = getCaixa();
   if (!caixa) return;
+  if (agtActiva() && pendentesAGT().length) {
+    if (navigator.onLine) { try { await submeterPendentesAGT(true); } catch(_) {} }
+    const n = pendentesAGT().length;
+    if (n && !confirm(`Há ${n} documento(s) por enviar à AGT.\n\nLigue-se à internet e carregue em Cancelar para tentar de novo, ou em OK para fechar a caixa e enviar mais tarde.`)) return;
+  }
   const contado = parseFloat(document.getElementById('cx-contado').value) || 0;
   const obs     = document.getElementById('cx-obs-fecho').value.trim();
 
