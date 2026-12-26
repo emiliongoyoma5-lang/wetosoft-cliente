@@ -3304,6 +3304,13 @@ tr:hover td{background:var(--bg3)}
 <input id="pf-cert-agt" placeholder="Ex: CERT-AGT-2025-XXXXX" style="font-family:monospace;letter-spacing:1px" type="text"/>
 <div style="font-size:10px;color:var(--text3);margin-top:3px">Atribuído pela AGT após aprovação do software</div>
 </div>
+<div class="mfg" style="margin-bottom:10px">
+<label>Chave privada AGT (Portal do Contribuinte → Facturação Electrónica → Detalhes da adesão)</label>
+<textarea id="agt-chave-privada" rows="3" placeholder="-----BEGIN PRIVATE KEY----- … -----END PRIVATE KEY-----" style="width:100%;font-family:monospace;font-size:10px" autocomplete="off" spellcheck="false"></textarea>
+<button onclick="guardarChaveAGTDoCampo()" style="margin-top:6px;width:100%;padding:9px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer">🔑 Importar chave AGT</button>
+<div id="agt-chave-estado" style="font-size:10px;color:var(--text3);margin-top:4px"></div>
+<div style="font-size:10px;color:var(--text3);margin-top:3px">A chave fica só neste dispositivo, não exportável. Não a partilhe por email ou mensagem.</div>
+</div>
 <button onclick="exportarChavePublicaAGT()" style="width:100%;padding:10px;background:rgba(21,101,192,.15);color:var(--blue);border:1px solid rgba(21,101,192,.3);border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px">
 <svg style="width:14px;height:14px;fill:currentColor" viewbox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zm-8 2V5h2v6h1.17L12 13.17 9.83 11H11zm-6 7h14v2H5z"></path></svg>
                 Exportar Chave Pública para AGT
@@ -4272,6 +4279,36 @@ const ICO_DEL=`<svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:#E539
 function escH(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 window.escH=escH;
 
+/* valor por extenso em Kwanzas (pt-AO), até 999 999 999 */
+function valorPorExtenso(n){
+  n=Math.round((Number(n)||0)*100)/100; const neg=n<0; n=Math.abs(n);
+  let k=Math.floor(n), c=Math.round((n-k)*100);
+  const U=['zero','um','dois','três','quatro','cinco','seis','sete','oito','nove','dez','onze','doze','treze','catorze','quinze','dezasseis','dezassete','dezoito','dezanove'];
+  const D=['','','vinte','trinta','quarenta','cinquenta','sessenta','setenta','oitenta','noventa'];
+  const C=['','cento','duzentos','trezentos','quatrocentos','quinhentos','seiscentos','setecentos','oitocentos','novecentos'];
+  const ate999=x=>{ if(x===0) return ''; if(x===100) return 'cem'; const p=[]; const c=Math.floor(x/100), r=x%100;
+    if(c) p.push(C[c]); if(r){ p.push(r<20?U[r]:D[Math.floor(r/10)]+(r%10?' e '+U[r%10]:'')); } return p.join(' e '); };
+  const inteiro=x=>{ if(x===0) return 'zero'; const mi=Math.floor(x/1e6), m=Math.floor((x%1e6)/1e3), r=x%1e3, p=[];
+    if(mi) p.push(ate999(mi)+(mi===1?' milhão':' milhões'));
+    if(m) p.push(m===1?'mil':ate999(m)+' mil');
+    if(r) p.push(ate999(r));
+    return p.reduce((acc,t,i)=>{ if(!i) return t; const ultimo=i===p.length-1; const pequeno=(r&&r<100)||(r%100===0&&r>0); return acc+((ultimo&&(pequeno||!m&&!r))?' e ':' ')+t; },''); };
+  if(k>=1e9) return String(n.toFixed(2))+' Kz';
+  let t=inteiro(k)+(k>=1e6&&k%1e6===0?' de':'')+(k===1?' kwanza':' kwanzas'); if(c) t+=' e '+inteiro(c)+(c===1?' cêntimo':' cêntimos');
+  return (neg?'menos ':'')+t;
+}
+window.valorPorExtenso=valorPorExtenso;
+function b64url(buf){ return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+const DIAS_MAX_SEM_COMUNICAR = 60; /* Decreto Presidencial 71/25 */
+function bloqueioComunicacao(){
+  try{
+    const cfg=carregarConfigAGT(); if(!(cfg.url&&cfg.token)) return '';
+    const lim=Date.now()-DIAS_MAX_SEM_COMUNICAR*86400000;
+    const v=(DB.vendas||[]).find(x=>(!x.agtStatus||x.agtStatus==='pendente'||x.agtStatus==='erro') && new Date(x.dataISO).getTime()<lim);
+    return v ? `Há documentos por comunicar à AGT há mais de ${DIAS_MAX_SEM_COMUNICAR} dias (ex.: ${v.docNum||v.id}). Submeta-os no ecrã AGT antes de emitir novos documentos.` : '';
+  }catch(_){ return ''; }
+}
+
 /* ── REGIMES DE IVA (fonte única) ───────────────────────── */
 /* Taxas: Código do IVA (Lei 14/23; Lei 14/25). Confirmar com o contabilista antes de uso fiscal real. */
 const IVA_REGIMES = {
@@ -4651,34 +4688,55 @@ function obterChavesPublicasAGT(){ return window.WetoSoftDB.get(AGT_CRYPTO_STORE
 /* ── Construir payload fiscal conforme Anexo I Decreto 71/25 ── */
 function construirPayloadFiscal(venda) {
   const p = DB.perfil || {};
-  /* Campos obrigatórios jwsDocumentSignature (Art. 5, Anexo I) */
+  /* Campos assinados (Decreto Executivo 683/25, jwsDocumentSignature) */
+  const r2=n=>(Math.round((Number(n)||0)*100)/100).toFixed(2);
   return [
-    venda.docNum          || '',           // 1. documentNo
-    p.nif                 || '',           // 2. taxRegistrationNumber
-    venda.tipodoc         || 'FT',         // 3. documentType
-    (venda.dataISO        || new Date().toISOString()).split('T')[0], // 4. documentDate
-    venda.clienteNif      || '999999999',  // 5. customerTaxID
-    p.pais                || 'AO',         // 6. customerCountry
-    (p.nome               || '').toUpperCase(), // 7. companyName
-    String(Number(venda.total || 0).toFixed(2)) // 8. grossTotal
+    venda.docNum          || '',
+    p.nif                 || '',
+    venda.tipodoc         || 'TV',
+    (venda.dataISO        || new Date().toISOString()).split('T')[0],
+    venda.clienteNif      || '999999999',
+    'AO',
+    venda.clienteNome     || 'Consumidor Final',
+    r2(Math.abs(venda.ivaValor||0)), r2(Math.abs(venda.baseIva!=null?venda.baseIva:venda.total)), r2(Math.abs(venda.total))
   ].join(';');
 }
 
-/* ── Assinar documento com RSA-SHA256 ── */
+/* ── Chave privada oficial (obtida no Portal do Contribuinte → Facturação Electrónica → Detalhes da adesão) ── */
+const AGT_ISSUER_KEY_ID='agt-issuer-key-v1';
+async function importarChaveAGT(pem){
+  const txt=String(pem||'').trim();
+  if(!/BEGIN (RSA )?PRIVATE KEY/.test(txt)) throw new Error('A chave tem de incluir as linhas BEGIN … PRIVATE KEY / END … PRIVATE KEY.');
+  if(/BEGIN RSA PRIVATE KEY/.test(txt)) throw new Error('Formato PKCS#1 não suportado: peça/copie a chave no formato PKCS#8 (BEGIN PRIVATE KEY).');
+  const der=Uint8Array.from(atob(txt.replace(/-----[^-]+-----/g,'').replace(/\s+/g,'')),c=>c.charCodeAt(0));
+  const key=await crypto.subtle.importKey('pkcs8',der,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
+  await window.WetoSoftDB.put(AGT_CRYPTO_STORE,{id:AGT_ISSUER_KEY_ID,privateKey:key,importadaEm:new Date().toISOString(),updatedAt:new Date().toISOString()});
+  return true;
+}
+async function carregarChaveEmissor(){
+  try{ const r=await window.WetoSoftDB.get(AGT_CRYPTO_STORE,AGT_ISSUER_KEY_ID); return r?.privateKey||null; }catch(_){ return null; }
+}
+async function guardarChaveAGTDoCampo(){
+  const el=document.getElementById('agt-chave-privada'); if(!el) return;
+  try{ await importarChaveAGT(el.value); el.value=''; alert('Chave AGT importada. Os novos documentos serão assinados com ela.'); atualizarEstadoChaveAGT(); }
+  catch(e){ alert('Não foi possível importar: '+e.message); }
+}
+async function atualizarEstadoChaveAGT(){
+  const el=document.getElementById('agt-chave-estado'); if(!el) return;
+  const k=await carregarChaveEmissor();
+  el.textContent=k?'✅ Chave AGT importada — documentos assinados com a chave oficial.':'⚠️ Sem chave AGT: os documentos usam uma chave local de teste (não aceite pela AGT).';
+}
+
+/* ── Assinar documento (RS256, Base64URL) ── */
 async function assinarDocumento(venda) {
   try {
-    const chavePrivada = await carregarChavePrivada();
+    const oficial = await carregarChaveEmissor();
+    const chavePrivada = oficial || await carregarChavePrivada();
     if (!chavePrivada) throw new Error('Chave privada fiscal indisponível.');
-
-    const payload    = construirPayloadFiscal(venda);
-    const encoder    = new TextEncoder();
-    const dados      = encoder.encode(payload);
+    const dados      = new TextEncoder().encode(construirPayloadFiscal(venda));
     const assinatura = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', chavePrivada, dados);
-
-    /* Base64 da assinatura — primeiros 44 chars para o recibo */
-    const b64 = btoa(String.fromCharCode(...new Uint8Array(assinatura)));
-    return b64;
-
+    venda.assinaturaOficial = !!oficial;
+    return b64url(assinatura);
   } catch(e) {
     console.warn('assinarDocumento:', e);
     throw e;
@@ -6823,6 +6881,7 @@ function carregarPerfil(){
   document.getElementById('pf-email').value=p.email||'';
   document.getElementById('pf-tipodoc').value=p.tipodoc||'TV';
   document.getElementById('pf-iva-regime').value=p.ivaRegime||'NS';
+  if(typeof atualizarEstadoChaveAGT==='function') atualizarEstadoChaveAGT();
   { const dl=document.getElementById('dl-motivos-isencao'); if(dl&&!dl.children.length) dl.innerHTML=MOTIVOS_ISENCAO.map(m=>'<option value="'+m+'">').join('');
     const mi=document.getElementById('pf-motivo-isencao'); if(mi) mi.value=p.motivoIsencao||''; }
   document.getElementById('pf-cae').value=p.cae||'';
@@ -7628,9 +7687,9 @@ function construirPayloadDocumento(v){
 function construirEnvelopeAGT(guid, docs){
   const p = DB.perfil||{};
   return {
-    schemaVersion:'1.0', submissionGUID:guid, taxRegistrationNumber:String(p.nif||''), submissionTimeStamp:new Date().toISOString(),
+    schemaVersion:'2.0', submissionUUID:guid, taxRegistrationNumber:String(p.nif||''), submissionTimeStamp:new Date().toISOString(),
     softwareInfo:{ softwareInfoDetail:{ productId:'WetoSoft', productVersion:'testing', softwareValidationNumber:String(p.certAgt||'') },
-      jwsSoftwareSignature:'' /* assinatura do produtor: fornecida no processo de validação da AGT */ },
+      jwsSoftwareSignature:'' /* RS256 da chave do SOFTWARE (Sabuka): assinada no servidor de licenças após o registo do software na AGT */ },
     numberOfEntries:docs.length, documents:docs
   };
 }
@@ -7651,7 +7710,7 @@ async function consultarEstadoAGT(){
       const doc = DB.vendas.find(v=>v.submissionGUID===guid || v.requestID===guid);
       const requestID = (doc && doc.requestID) || guid;
       const env = construirEnvelopeAGT(guid, []);
-      const resp = await agtFetch('obterEstado', { schemaVersion:'1.0', taxRegistrationNumber:env.taxRegistrationNumber, submissionTimeStamp:env.submissionTimeStamp, softwareInfo:env.softwareInfo, jwsSignature:'', requestID });
+      const resp = await agtFetch('obterEstado', { schemaVersion:'2.0', taxRegistrationNumber:env.taxRegistrationNumber, submissionTimeStamp:env.submissionTimeStamp, softwareInfo:env.softwareInfo, jwsSignature:'', requestID });
       el.innerHTML = `<strong>resultCode:</strong> ${resp.resultCode} — ${interpretarResultCode(resp.resultCode)}<br><pre style="font-size:10px;margin-top:6px;overflow:auto">${JSON.stringify(resp,null,2)}</pre>`;
       // actualizar docs locais
       if(resp.resultCode===0||resp.resultCode===1||resp.resultCode===2){
@@ -8289,7 +8348,7 @@ async function executarImpressao() {
 
   for (let via = 1; via <= IMP_STATE.vias; via++) {
     const legendaVia = via === 1 ? (cfg.via1 || 'ORIGINAL — Cliente')
-                     : via === 2 ? (cfg.via2 || 'DUPLICADO — Arquivo')
+                     : via === 2 ? (cfg.via2 || '2.ª VIA — Em conformidade com o original')
                      :              (cfg.via3 || 'TRIPLICADO — Contabilidade');
 
     if (metodo === 'bluetooth') {
@@ -8366,6 +8425,7 @@ function gerarConteudoDoc(v, papel, legendaVia) {
       ivaRegime:  v.ivaRegime || 'NS',
       ivaLabel:   ivaLabel[v.ivaRegime || 'NS'],
       total:      v.total,
+      extenso:    valorPorExtenso(Math.abs(v.total)),
     },
     extras: {
       hash:      v.hash || '',
@@ -8431,9 +8491,10 @@ ${t.iva > 0 ? `<div class="row sm"><span>Base:</span><span>${kz(t.subtotal)}</sp
 `<div class="sm">${t.ivaLabel}</div>`}
 <div class="sep"></div>
 <div class="row tot"><span>TOTAL</span><span>${kz(t.total)}</span></div>
+<div class="sm" style="font-style:italic">${escH(t.extenso)}</div>
 <div class="sep"></div>
 ${e.cae ? `<div class="sm">CAE: ${e.cae}</div>` : ''}
-${e.certAgt ? `<div class="sm">Cert. AGT: ${e.certAgt}</div>` : ''}
+${e.certAgt ? `<div class="sm">Processado por programa validado n.º ${escH(e.certAgt)}/AGT</div>` : ''}
 ${x.showHash && x.hash ? `<div class="sm" style="font-family:monospace;font-size:9px;word-break:break-all">Assin.: ${x.hash.substring(0,44)}</div>` : ''}
 <div class="sm">WetoSoft v3 — Software de Gestão e Facturação</div>
 ${viaHtml}
@@ -8507,7 +8568,9 @@ ${t.iva > 0 ? `<div class="row sm"><span>Base tributável:</span><span>${kz(t.su
 `<div class="row sm"><span>${t.ivaLabel}</span></div>`}
 <div class="sep"></div>
 <div class="row tot"><span>TOTAL A PAGAR</span><span>${kz(t.total)}</span></div>
+<div class="sm" style="font-style:italic">${escH(t.extenso)}</div>
 <div class="sep"></div>
+${e.certAgt ? `<div class="sm">Processado por programa validado n.º ${escH(e.certAgt)}/AGT</div>` : ''}
 ${e.cae    ? `<div class="sm">CAE: ${e.cae}</div>` : ''}
 ${x.showHash && x.hash ? `<div class="sm">Hash: ${x.hash}</div>` : ''}
 <div class="sm">WetoSoft — Software de Facturação Angola</div>
@@ -8612,6 +8675,7 @@ ${viaHtml}
     <div class="tot-row"><span>${t.ivaLabel}:</span><span>${kz(t.iva)}</span></div>` :
     `<div class="tot-row"><span>${t.ivaLabel}</span></div>`}
     <div class="tot-row tot-total"><span>TOTAL</span><span>${kz(t.total)}</span></div>
+    <div style="font-size:11px;font-style:italic;color:#444;margin-top:4px">${escH(t.extenso)}</div>
   </div>
 </div>
 
@@ -8620,6 +8684,7 @@ ${viaHtml}
     <div style="font-size:11px;color:#555;margin-bottom:4px">${e.rodape}</div>
     ${e.garantia ? `<div style="font-size:11px;color:#555">${e.garantia}</div>` : ''}
     ${x.showHash && x.hash ? `<div style="font-size:10px;color:#888;margin-top:6px;font-family:monospace">Hash: ${x.hash}</div>` : ''}
+    ${e.certAgt ? `<div style="font-size:10px;color:#666;margin-top:6px">Processado por programa validado n.º ${escH(e.certAgt)}/AGT</div>` : ''}
     <div style="font-size:10px;color:#bbb;margin-top:6px">WetoSoft — Software de Facturação Angola</div>
   </div>
   ${x.showQR ? `<div class="qr-box">
@@ -8760,6 +8825,8 @@ function gerarESCPOS(d) {
 
   sep();
 
+  txt(String(t.extenso).substring(0, COL*2)); nl();
+  if (e.certAgt) { txt(`Programa validado n. ${e.certAgt}/AGT`.substring(0, COL)); nl(); }
   if (e.cae) { txt(`CAE: ${e.cae}`.substring(0, COL)); nl(); }
   if (x.showHash && x.hash) { txt(`Hash: ${x.hash}`.substring(0, COL)); nl(); }
   txt('WetoSoft - Software Facturacao'.substring(0, COL)); nl();
@@ -8798,7 +8865,7 @@ function imprimirReciboDirecto(vid) {
 
   for (let via = 1; via <= vias; via++) {
     const legenda = via === 1 ? (cfg.via1 || 'ORIGINAL — Cliente')
-                  : via === 2 ? (cfg.via2 || 'DUPLICADO — Arquivo')
+                  : via === 2 ? (cfg.via2 || '2.ª VIA — Em conformidade com o original')
                   :              (cfg.via3 || 'TRIPLICADO — Contabilidade');
     const metodo = cfg.metodo === 'auto' ? detectarMetodo() : (cfg.metodo || 'pdf');
     if (metodo === 'bluetooth') imprimirBluetooth(v, cfg.papel || '58', legenda);
@@ -9801,6 +9868,7 @@ let _totalVenda = 0;
 
 function abrirModalPagamento() {
   if (!carrinho.length) { alert('Adicione produtos ao carrinho primeiro.'); return; }
+  { const b=bloqueioComunicacao(); if(b){ alert(b); return; } }
 
   _totalVenda = carrinho.reduce((a, c) => a + c.preco * c.qty, 0);
 
