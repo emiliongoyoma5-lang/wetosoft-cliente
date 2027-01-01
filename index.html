@@ -4301,7 +4301,9 @@ window.valorPorExtenso=valorPorExtenso;
 function b64url(buf){ return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
 function agtActiva(){ try{ const c=carregarConfigAGT(); return !!(c.url&&c.token); }catch(_){ return false; } }
 function pendentesAGT(auto){ return (DB.vendas||[]).filter(v=>!v.agtStatus||v.agtStatus==='pendente'||(v.agtStatus==='erro'&&!(auto&&(v.agtTentativas||0)>=3))); }
-function emContingencia(v){ return agtActiva() && (!v.agtStatus||v.agtStatus==='pendente'||v.agtStatus==='erro'); }
+/* Modo teste: licença TRIAL_14. Documentos sem valor fiscal: série TESTE, sem assinatura, sem AGT, sem QR. */
+function modoTeste(){ try{ return !!(window.WetoSoftLicenseInfo&&window.WetoSoftLicenseInfo().trial); }catch(_){ return false; } }
+function emContingencia(v){ return !v.teste && agtActiva() && (!v.agtStatus||v.agtStatus==='pendente'||v.agtStatus==='erro'); }
 let _agtASubmeter=false;
 async function sincronizarAGTSePossivel(){
   if(_agtASubmeter||!agtActiva()||!navigator.onLine||!pendentesAGT(true).length) return;
@@ -4767,6 +4769,7 @@ async function calcularHashSHA256(venda) {
 
 /* ── Função principal (substitui calcularHashDocumento) ── */
 async function calcularHashDocumento(venda) {
+  if(venda && venda.teste) return null; // documentos de teste não são assinados
   await garantirChavesRSA();
   return await assinarDocumento(venda);
 }
@@ -6184,8 +6187,9 @@ document.getElementById('save-venda').addEventListener('click-interno',async ()=
   },0);
 
   const tipodoc = DB.perfil.tipodoc || 'TV';
-  const serie = proximoNumeroSerie(tipodoc);
-  const docNum = formatarNumeroDoc(tipodoc, serie.ano, serie.num);
+  const teste = modoTeste();
+  const serie = proximoNumeroSerie(teste ? 'TESTE' : tipodoc);
+  const docNum = teste ? formatarNumeroDoc('TESTE', serie.ano, serie.num) : formatarNumeroDoc(tipodoc, serie.ano, serie.num);
   const agora = new Date();
   const ivaRegime = DB.perfil.ivaRegime || 'NS';
   const ivaRate   = ivaTaxa(ivaRegime);
@@ -6203,7 +6207,7 @@ document.getElementById('save-venda').addEventListener('click-interno',async ()=
     clienteId, clienteNif, clienteNome,
     ivaRegime, ivaRate, baseIva, ivaValor, motivoIsencao,
     pagDinheiro:dinheiro, pagTPA:tpa, pagTransferencia:transferencia, pagCredito:credito, troco,
-    agtStatus:'pendente', submissionGUID:null, agtResultCode:null, hash:null
+    agtStatus:teste?'teste':'pendente', teste, submissionGUID:null, agtResultCode:null, hash:null
   };
 
   try {
@@ -6384,8 +6388,9 @@ async function confirmarNotaCredito(){
 
   // criar Nota de Crédito com série própria
   const agora = new Date();
-  const ncSerie = proximoNumeroSerie('NC');
-  const ncDocNum = formatarNumeroDoc('NC', ncSerie.ano, ncSerie.num);
+  const ncTeste = !!v.teste;
+  const ncSerie = proximoNumeroSerie(ncTeste ? 'TESTE' : 'NC');
+  const ncDocNum = formatarNumeroDoc(ncTeste ? 'TESTE' : 'NC', ncSerie.ano, ncSerie.num);
   const proximoId = DB.vendas.length > 0 ? Math.max(...DB.vendas.map(x=>x.id)) + 1 : 1;
   const nc = {
     id: proximoId,
@@ -6410,7 +6415,8 @@ async function confirmarNotaCredito(){
     ivaValor: -(v.ivaValor||0),
     docOrigem: v.docNum || `${v.tipodoc||'TV'} ${String(v.id).padStart(3,'0')}`,
     motivoAnulacao: motivoTexto,
-    agtStatus: 'pendente',
+    teste: ncTeste,
+    agtStatus: ncTeste ? 'teste' : 'pendente',
     submissionGUID: null,
     agtResultCode: null,
     hash: null
@@ -8422,6 +8428,7 @@ function gerarConteudoDoc(v, papel, legendaVia) {
       estado:   v.status || 'N',
       via:      legendaVia,
       contingencia: emContingencia(v),
+      teste:    !!v.teste,
       seq:      v.sequencial || '',
     },
     cliente: {
@@ -8444,15 +8451,15 @@ function gerarConteudoDoc(v, papel, legendaVia) {
     },
     extras: {
       hash:      v.hash || '',
-      certAgt:   (DB.perfil?.certAgt) || '',
+      certAgt:   v.teste ? '' : ((DB.perfil?.certAgt) || ''),
       qrUrl:  `https://portaldocontribuinte.minfin.gov.ao/consultar-fe?documentNo=${encodeURIComponent(docNum)}`,
       qrDataUrl: (() => {
         try {
-          if (cfg.showqr === false || typeof WSQR === 'undefined') return '';
+          if (v.teste || cfg.showqr === false || typeof WSQR === 'undefined') return '';
           return WSQR.dataUrl(`https://portaldocontribuinte.minfin.gov.ao/consultar-fe?documentNo=${encodeURIComponent(docNum)}`,180);
         } catch (_) { return ''; }
       })(),
-      showQR: cfg.showqr !== false,
+      showQR: cfg.showqr !== false && !v.teste,
       showHash: cfg.showhash || false,
       showLogo: cfg.showlogo !== false,
     },
@@ -8473,7 +8480,7 @@ function htmlTemplate58(d) {
        </div>
        <div style="text-align:center;font-size:8px;color:#666;margin-bottom:4px">Consultar em portaldocontribuinte.minfin.gov.ao</div>` : '';
   const viaHtml = (doc.via
-    ? `<div style="text-align:center;font-size:9px;font-weight:bold;border:1px solid #000;padding:2px;margin:4px 0">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '');
+    ? `<div style="text-align:center;font-size:9px;font-weight:bold;border:1px solid #000;padding:2px;margin:4px 0">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '') + (doc.teste ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">DOCUMENTO DE TESTE — SEM VALOR FISCAL</div>` : '');
 
   return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <style>
@@ -8529,7 +8536,7 @@ function htmlTemplate80(d) {
   const logoHtml = x.showLogo && e.logo
     ? `<div style="text-align:center;margin-bottom:8px"><img src="${e.logo}" style="height:54px;width:auto;object-fit:contain;max-width:200px"/></div>` : '';
   const viaHtml = (doc.via
-    ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:1px solid #000;padding:3px;margin:5px 0">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '');
+    ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:1px solid #000;padding:3px;margin:5px 0">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '') + (doc.teste ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">DOCUMENTO DE TESTE — SEM VALOR FISCAL</div>` : '');
   const qrHtml = x.showQR
     ? `<div style="text-align:center;margin:10px 0 4px">
          <img src="${x.qrDataUrl}" style="width:120px;height:120px;object-fit:contain" alt="QR">
@@ -8604,7 +8611,7 @@ function htmlTemplateA4(d) {
   const kz = n => { try { return fmt(n); } catch(e) { return Number(n).toLocaleString('pt-AO',{minimumFractionDigits:2,maximumFractionDigits:2})+' Kz'; } };
   const mostrarCliente = c.nif !== '999999999';
   const viaHtml = (doc.via
-    ? `<div style="text-align:right;font-size:11px;font-weight:600;color:#555;margin-bottom:8px">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '');
+    ? `<div style="text-align:right;font-size:11px;font-weight:600;color:#555;margin-bottom:8px">${doc.via}</div>` : '') + (doc.contingencia ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">EMITIDO EM CONTINGÊNCIA, PENDENTE DE AUTORIZAÇÃO</div>` : '') + (doc.teste ? `<div style="text-align:center;font-size:10px;font-weight:bold;border:2px solid #000;padding:3px;margin:5px 0">DOCUMENTO DE TESTE — SEM VALOR FISCAL</div>` : '');
 
   return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <style>
@@ -8847,6 +8854,7 @@ function gerarESCPOS(d) {
   txt('WetoSoft - Software Facturacao'.substring(0, COL)); nl();
 
   // Legenda da via
+  if (doc.teste) { txt('DOCUMENTO DE TESTE'.substring(0, COL)); nl(); txt('SEM VALOR FISCAL'.substring(0, COL)); nl(); }
   if (doc.contingencia) { txt('EMITIDO EM CONTINGENCIA,'.substring(0, COL)); nl(); txt('PENDENTE DE AUTORIZACAO'.substring(0, COL)); nl(); }
   if (doc.via) {
     sep();
@@ -10941,6 +10949,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
           await stSet(LS_LIC_BLOCK,null);
           try{await verifyLicense(result.token);}catch(_){return false;}
           await stSet(LS_LICENSE,result.token); await stSet(LS_LIC_REFRESHED,String(Date.now()));
+          updateTrialBar();
           return true;
         }
         if(LIC_BLOCK_CODES.includes(result.error)){await stSet(LS_LIC_BLOCK,result.error);}
@@ -10952,6 +10961,34 @@ window.WetoSoftLicenseConfig = Object.freeze({
     return licRefreshing;
   }
   window.WetoSoftRefreshLicense=refreshLicense;
+
+  /* Estado da licença para o resto da aplicação (modo teste). Lê o token já verificado no arranque. */
+  function licenseInfo(){
+    try{
+      const saved=stGet(LS_LICENSE,null); if(!saved) return {trial:false};
+      const {payload}=parseLicense(saved);
+      const trial=payload.plan==='TRIAL_14'||payload.features?.trial===true;
+      const end=Date.parse(payload.expiresAt);
+      return {trial,plan:payload.plan,expiresAt:payload.expiresAt,daysLeft:Number.isFinite(end)?Math.max(0,Math.ceil((end-Date.now())/864e5)):null};
+    }catch(_){return {trial:false};}
+  }
+  window.WetoSoftLicenseInfo=licenseInfo;
+  function updateTrialBar(){
+    let bar=document.getElementById('ws-trial-bar');
+    const i=licenseInfo();
+    if(!i.trial){if(bar)bar.remove();return;}
+    if(!bar){
+      bar=document.createElement('div');bar.id='ws-trial-bar';
+      bar.style.cssText='position:fixed;left:50%;bottom:10px;transform:translateX(-50%);z-index:8000;max-width:92vw;padding:7px 14px;border-radius:20px;font:600 12px/1.3 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25);text-align:center;pointer-events:none';
+      document.body.appendChild(bar);
+    }
+    const d=i.daysLeft;
+    const urgent=d!=null&&d<=3;
+    bar.style.background=urgent?'#B45309':'#1D4ED8';bar.style.color='#fff';
+    bar.textContent='Modo de teste'+(d!=null?` · ${d} dia${d===1?'':'s'} restante${d===1?'':'s'}`:'')+' · documentos sem valor fiscal'+(urgent?' · contacte a WetoSoft para contratar':'');
+  }
+  window.WetoSoftUpdateTrialBar=updateTrialBar;
+  setInterval(updateTrialBar,60*1000);
   async function boot(){
     const initialized = await window.WetoSoftAppReady;
     if(initialized !== true){
@@ -10981,7 +11018,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
 
     const saved=(window.WetoSoftState ? window.WetoSoftState.get(LS_LICENSE,null) : localStorage.getItem(LS_LICENSE));
     if(!saved){showLicense('Esta instalação ainda não foi activada.');return;}
-    try{await verifyLicense(saved);showLogin();refreshLicense();}
+    try{await verifyLicense(saved);showLogin();updateTrialBar();refreshLicense().then(ok=>{if(ok)updateTrialBar();});}
     catch(e){
       if(e.expired && await refreshLicense({force:true})){
         try{await verifyLicense(stGet(LS_LICENSE,null));showLogin();return;}catch(e2){e=e2;}
@@ -11032,6 +11069,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
       if(window.WetoSoftState) await window.WetoSoftState.set(LS_LICENSE,result.token);
       else localStorage.setItem(LS_LICENSE,result.token);
       err.style.color='#10B981'; err.textContent='✓ Instalação ativada com sucesso.';
+      updateTrialBar();
       setTimeout(showLogin,500);
     }catch(e){
       err.style.color='#E53935';
@@ -11863,7 +11901,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
   const inverter=L=>L.map(x=>({conta:x.conta,deb:x.cred,cred:x.deb}));
 
   function construir(DBx){
-    const E=[]; const vendas=DBx.vendas||[]; const porDoc=new Map(vendas.map(v=>[v.docNum,v]));
+    const E=[]; const vendas=(DBx.vendas||[]).filter(v=>!v.teste); const porDoc=new Map(vendas.map(v=>[v.docNum,v]));
     for(const v of vendas){
       const doc=v.docNum||`${v.tipodoc||'TV'} ${v.id}`; const data=isoDia(v.dataISO)||isoDia(v.data);
       if(v.tipodoc==='NC'){
@@ -12039,7 +12077,7 @@ window.WSQR=(function(){
   const isoDia=v=>String(v.dataISO||'').slice(0,10);
   function taxCode(regime){return taxCodeAGT(regime);}
   window.gerarSAFT=function(de,ate){
-    const p=DB.perfil||{}, docs=DB.vendas.filter(v=>(!de||isoDia(v)>=de)&&(!ate||isoDia(v)<=ate)).sort((a,b)=>String(a.dataISO).localeCompare(String(b.dataISO)));
+    const p=DB.perfil||{}, docs=DB.vendas.filter(v=>!v.teste&&(!de||isoDia(v)>=de)&&(!ate||isoDia(v)<=ate)).sort((a,b)=>String(a.dataISO).localeCompare(String(b.dataISO)));
     const ano=(ate||de||new Date().toISOString()).slice(0,4);
     let tc=0,td=0,inv='';
     docs.forEach(v=>{
