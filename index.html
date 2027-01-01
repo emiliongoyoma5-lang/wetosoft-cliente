@@ -10755,6 +10755,7 @@ document.addEventListener('DOMContentLoaded', () => {
 <div class="act-hint">A chave identifica a empresa, plano e período autorizado.</div>
 <button class="btn-act" id="ws-license-btn" type="button">Activar licença</button>
 <div class="act-err" id="ws-license-err"></div>
+<button class="btn-act" id="ws-license-refresh" type="button" style="display:none;margin-top:8px;background:transparent;color:var(--text2);border:1px solid var(--border,#cbd5e1)">Já renovei — verificar renovação</button>
 <div class="act-suporte">Sem uma licença válida, o sistema não permite o acesso ao login.</div>
 </div>
 </div>
@@ -10778,6 +10779,10 @@ window.WetoSoftLicenseConfig = Object.freeze({
   const LS_LICENSE='ws-license-v1';
   const LS_INSTALL='ws-installation-id';
   const LS_CLOCK='ws-license-last-seen';
+  const LS_LIC_BLOCK='ws-license-blocked';
+  const LS_LIC_REFRESHED='ws-license-refreshed-at';
+  const LIC_REFRESH_EVERY=6*3600*1000;
+  const LIC_BLOCK_CODES=['LICENSE_REVOKED','LICENSE_SUSPENDED','TENANT_CLOSED','TENANT_SUSPENDED'];
   const LS_FIRST='ws-first-login-required';
   const LS_CURRENT='ws-current-user';
   const CORE=window.WetoSoftCore;
@@ -10867,6 +10872,8 @@ window.WetoSoftLicenseConfig = Object.freeze({
   const LICENSE_CONFIG = window.WetoSoftLicenseConfig || {};
   const LICENSE_PUBLIC_JWK = LICENSE_CONFIG.publicJwk || null;
   async function verifyLicense(raw){
+    const blocked=(window.WetoSoftState ? window.WetoSoftState.get(LS_LIC_BLOCK,null) : localStorage.getItem(LS_LIC_BLOCK));
+    if(blocked) throw new Error(activationError(blocked));
     const {payload,signature,signingInput}=parseLicense(raw);
     if(!payload.email || !payload.startsAt || !payload.expiresAt || !payload.licenseId || payload.typ!=='WetoSoftLicense') throw new Error('Licença incompleta.');
     if(!LICENSE_PUBLIC_JWK || !LICENSE_CONFIG.issuer || !LICENSE_CONFIG.audience) throw new Error('A configuração pública do serviço de licenciamento ainda não foi concluída.');
@@ -10877,8 +10884,9 @@ window.WetoSoftLicenseConfig = Object.freeze({
     const start=Date.parse(payload.startsAt), end=Date.parse(payload.expiresAt);
     if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start) throw new Error('Período da licença inválido.');
     if(now<start) throw new Error('A licença ainda não está activa.');
-    if(now>=end) throw new Error('A licença expirou.');
-    if(Number.isFinite(payload.exp) && now>=payload.exp*1000) throw new Error('A licença expirou.');
+    const expiredErr=()=>{const e=new Error('A licença expirou. Se já renovou, ligue-se à internet e toque em "Já renovei"; caso contrário contacte o suporte WetoSoft.');e.expired=true;return e;};
+    if(now>=end) throw expiredErr();
+    if(Number.isFinite(payload.exp) && now>=payload.exp*1000) throw expiredErr();
     if(Number.isFinite(payload.nbf) && now<payload.nbf*1000) throw new Error('A licença ainda não está activa.');
     const last=Number((window.WetoSoftState ? window.WetoSoftState.get(LS_CLOCK,0) : localStorage.getItem(LS_CLOCK))||0);
     if(last && now+5*60*1000<last) throw new Error('Relógio do dispositivo recuou. Corrija a data e hora.');
@@ -10906,6 +10914,44 @@ window.WetoSoftLicenseConfig = Object.freeze({
     const gate=document.getElementById('ws-license-gate'), login=document.getElementById('screen-login');
     if(gate)gate.style.display='none'; if(login){login.style.display='flex';login.removeAttribute('hidden');login.setAttribute('aria-hidden','false');}
   }
+
+  const stGet=(k,d)=>window.WetoSoftState ? window.WetoSoftState.get(k,d) : (localStorage.getItem(k)??d);
+  const stSet=async(k,v)=>{if(window.WetoSoftState) await window.WetoSoftState.set(k,v); else if(v==null) localStorage.removeItem(k); else localStorage.setItem(k,String(v));};
+  let licRefreshing=null;
+  /* Pede ao servidor um token novo (renovações, prolongamentos, revogações). Nunca bloqueia o uso offline. */
+  function refreshLicense(opts){
+    opts=opts||{};
+    if(licRefreshing) return licRefreshing;
+    licRefreshing=(async()=>{
+      try{
+        if(navigator.onLine===false) return false;
+        const saved=stGet(LS_LICENSE,null); if(!saved) return false;
+        const last=Number(stGet(LS_LIC_REFRESHED,0))||0;
+        if(!opts.force && Date.now()-last<LIC_REFRESH_EVERY) return false;
+        const cfg=window.WetoSoftLicenseConfig; if(!cfg?.apiBase) return false;
+        let licenseId; try{licenseId=parseLicense(saved).payload.licenseId;}catch(_){return false;}
+        if(!licenseId) return false;
+        const ctl=typeof AbortController==='function'?new AbortController():null; const timer=ctl?setTimeout(()=>ctl.abort(),8000):null;
+        let resp,result={};
+        try{
+          resp=await fetch(cfg.apiBase.replace(/\/$/,'')+'/license/refresh',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({licenseId,installationId:installId()}),cache:'no-store',signal:ctl?.signal});
+          try{result=await resp.json();}catch(_){}
+        }catch(_){return false;}finally{if(timer)clearTimeout(timer);}
+        if(resp.ok && result.token){
+          await stSet(LS_LIC_BLOCK,null);
+          try{await verifyLicense(result.token);}catch(_){return false;}
+          await stSet(LS_LICENSE,result.token); await stSet(LS_LIC_REFRESHED,String(Date.now()));
+          return true;
+        }
+        if(LIC_BLOCK_CODES.includes(result.error)){await stSet(LS_LIC_BLOCK,result.error);}
+        await stSet(LS_LIC_REFRESHED,String(Date.now()));
+        return false;
+      }catch(e){console.warn('[WetoSoft] refresh da licença:',e);return false;}
+      finally{licRefreshing=null;}
+    })();
+    return licRefreshing;
+  }
+  window.WetoSoftRefreshLicense=refreshLicense;
   async function boot(){
     const initialized = await window.WetoSoftAppReady;
     if(initialized !== true){
@@ -10935,8 +10981,14 @@ window.WetoSoftLicenseConfig = Object.freeze({
 
     const saved=(window.WetoSoftState ? window.WetoSoftState.get(LS_LICENSE,null) : localStorage.getItem(LS_LICENSE));
     if(!saved){showLicense('Esta instalação ainda não foi activada.');return;}
-    try{await verifyLicense(saved);showLogin();}
-    catch(e){showLicense(e.message||'Licença inválida.');}
+    try{await verifyLicense(saved);showLogin();refreshLicense();}
+    catch(e){
+      if(e.expired && await refreshLicense({force:true})){
+        try{await verifyLicense(stGet(LS_LICENSE,null));showLogin();return;}catch(e2){e=e2;}
+      }
+      if(e.expired) document.getElementById('ws-license-refresh')?.style.setProperty('display','block');
+      showLicense(e.message||'Licença inválida.');
+    }
   }
   function activationError(code){
     const messages={
@@ -10975,6 +11027,7 @@ window.WetoSoftLicenseConfig = Object.freeze({
       let result={}; try{result=await response.json();}catch(_){}
       if(!response.ok){const e=new Error(activationError(result.error));e.code=result.error;e.status=response.status;throw e;}
       if(!result.token) throw new Error('O servidor respondeu sem uma licença válida. Contacte o suporte WetoSoft.');
+      await stSet(LS_LIC_BLOCK,null);
       await verifyLicense(result.token);
       if(window.WetoSoftState) await window.WetoSoftState.set(LS_LICENSE,result.token);
       else localStorage.setItem(LS_LICENSE,result.token);
@@ -10987,6 +11040,16 @@ window.WetoSoftLicenseConfig = Object.freeze({
     }finally{btn.disabled=false;btn.textContent='Activar licença';}
   });
 
+  document.getElementById('ws-license-refresh')?.addEventListener('click',async()=>{
+    const err=document.getElementById('ws-license-err'),b=document.getElementById('ws-license-refresh');
+    b.disabled=true; if(err){err.style.color='';err.textContent='A verificar…';}
+    const ok=await refreshLicense({force:true});
+    b.disabled=false;
+    if(ok){try{await verifyLicense(stGet(LS_LICENSE,null));if(err){err.style.color='#10B981';err.textContent='✓ Licença actualizada.';}setTimeout(showLogin,500);return;}catch(e){if(err)err.textContent=e.message;return;}}
+    if(err){err.style.color='#E53935';err.textContent=navigator.onLine===false?'Sem ligação à internet. Ligue-se e tente de novo.':'A renovação ainda não está registada no servidor. Confirme o pagamento com o suporte WetoSoft.';}
+  });
+  window.addEventListener('online',()=>setTimeout(()=>refreshLicense(),2000));
+  setInterval(()=>refreshLicense(),30*60*1000);
   window.doLogin=async function(){
     const u=(document.getElementById('login-user')?.value||'').trim().toLowerCase();
     const p=document.getElementById('login-pass')?.value||'';
